@@ -87,7 +87,7 @@ void AbstractPointCloudImport::mergeCells(
 
 	// If the sum is under the cap, none of the children has merged cells, and we are not at
 	// the top yet, we just move this up the chain
-	if (sum < REPO_PC_CHUNKING_MAXPOINTS && !anyChildContainsMerged && treePosition.size() > 0)
+	if (sum < chunkLimit && !anyChildContainsMerged && treePosition.size() > 0)
 	{
 		numPoints = sum;
 		cellsMergedBelow = anyChildContainsMerged;
@@ -97,7 +97,7 @@ void AbstractPointCloudImport::mergeCells(
 	// If the sum is over the cap, or one of the children has merged cells
 	// then the children cannot be merged into this node.
 	// We now make nodes for each of the children that has points and is not merged yet.
-	if (sum > REPO_PC_CHUNKING_MAXPOINTS || anyChildContainsMerged)
+	if (sum > chunkLimit || anyChildContainsMerged)
 	{
 		for (int i = 0; i < 8; i++)
 		{
@@ -270,10 +270,16 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 		}
 	}
 
-	// Merging smaller cells until they hold a certian amount of points
-	// Limit set to 10 mil for the start
-	
+	int64_t allPoints = 0;
+	for (int count : counters)
+		allPoints += count;
 
+	chunkLimit = calculateChunkLimit(allPoints);
+
+	repoInfo << "Point cloud chunk limit: " << chunkLimit << " points";
+
+	// Merging smaller cells until they hold the calculated amount of points
+	
 	auto sceneBuilder = std::make_unique<repo::manipulator::modelutility::RepoSceneBuilder>(
 		handler,
 		settings.getDatabaseName(),

@@ -217,7 +217,8 @@ namespace repo {
 					std::string database,
 					std::string projectName,
 					repo::lib::RepoUUID revId,
-					repo::lib::RepoBounds expectedBounds);
+					repo::lib::RepoBounds expectedBounds,
+					int64_t expectedChunkLimit);
 
 				// Mock Exporter
 				class TestPCExport : public repo::manipulator::modelconvertor::AbstractPointCloudExport

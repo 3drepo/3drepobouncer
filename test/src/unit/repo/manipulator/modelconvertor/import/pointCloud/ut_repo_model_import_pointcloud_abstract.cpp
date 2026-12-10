@@ -78,5 +78,15 @@ TEST(PointCloudImportAbstract, MainTest)
 		TESTDB,
 		project,
 		revId,
-		expectedBounds);
+		expectedBounds,
+		AbstractPointCloudImport::calculateChunkLimit(numPoints));
+}
+
+TEST(PointCloudImportAbstract, ChunkLimitFormula)
+{
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(0), Eq(0));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(100), Eq(5));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(4'000'000), Eq(200'000));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(20'000'000), Eq(1'000'000));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(200'000'000), Eq(REPO_PC_CHUNKING_MAXPOINTS));
 }

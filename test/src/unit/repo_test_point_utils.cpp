@@ -264,7 +264,7 @@ std::vector<GenericPoint> repo::test::utils::point::getPointsFromDatabase(
 	auto cursor = handler->findCursorByCriteria(database, sceneCollection, filter);
 
 	// Process the results
-	for (auto bson : (*cursor)) {
+for (auto bson : (*cursor)) {
 
 		std::vector<repo::lib::RepoVector3D> points;
 		std::vector<repo::lib::repo_color4d_t> colourAttributes;
@@ -376,7 +376,8 @@ void repo::test::utils::point::checkChunkCorrectness(
 	std::string database,
 	std::string projectName,
 	repo::lib::RepoUUID revId,
-	repo::lib::RepoBounds expectedBounds)
+	repo::lib::RepoBounds expectedBounds,
+	int64_t expectedChunkLimit)
 {
 	// For each cell, i.e. point node, check the following:
 	// - tree position is consistent with the bounding box?
@@ -430,74 +431,47 @@ void repo::test::utils::point::checkChunkCorrectness(
 		EXPECT_THAT(points.size(), Eq(colourAttributes.size()));
 
 		// Check that the number of points is under the cap
-		EXPECT_THAT(points.size(), Lt(REPO_PC_CHUNKING_MAXPOINTS));
+		EXPECT_THAT(static_cast<int64_t>(points.size()), Le(expectedChunkLimit));
 
 		// For each point, check that it fits into the bounding box of the cell
+		// Positions are stored as float even though expected bounds are double.
 		for (int i = 0; i < points.size(); i++)
 		{
 			auto p = points[i];
-			EXPECT_TRUE(bounds.contains(p));
+			double epsilon = 1e-5 * std::max({
+				std::abs(bounds.size().x),
+				std::abs(bounds.size().y),
+				std::abs(bounds.size().z)});
+			epsilon = std::max(epsilon, 1e-6);
+
+			bool inBounds =
+				p.x >= bounds.min().x - epsilon && p.x <= bounds.max().x + epsilon &&
+				p.y >= bounds.min().y - epsilon && p.y <= bounds.max().y + epsilon &&
+				p.z >= bounds.min().z - epsilon && p.z <= bounds.max().z + epsilon;
+			EXPECT_TRUE(inBounds);
 		}
 
 		// Check that the bounding box is a cube
 		auto boundDimensions = bounds.max() - bounds.min();
-		EXPECT_TRUE(boundDimensions.x, FloatNear(boundDimensions.y, 0.01));
-		EXPECT_TRUE(boundDimensions.y, FloatNear(boundDimensions.z, 0.01));
-		EXPECT_TRUE(boundDimensions.z, FloatNear(boundDimensions.x, 0.01));
+		EXPECT_LE(std::abs(boundDimensions.x - boundDimensions.y), 0.01);
+		EXPECT_LE(std::abs(boundDimensions.y - boundDimensions.z), 0.01);
+		EXPECT_LE(std::abs(boundDimensions.z - boundDimensions.x), 0.01);
 
 		// Check that the size of the bounding box is consistent with the level in the tree position
-		float expectedBoundLength = expectedBounds.max().x - expectedBounds.min().x;
-		float expectedLength = expectedBoundLength / std::pow(2, treePosition.size());
-		EXPECT_TRUE(boundDimensions.x, FloatNear(expectedLengt, 0.01));
+		double expectedBoundLength = expectedBounds.max().x - expectedBounds.min().x;
+		double expectedLength = expectedBoundLength / std::pow(2, treePosition.size());
+		EXPECT_LE(std::abs(boundDimensions.x - expectedLength), 0.01);
+		EXPECT_LE(std::abs(boundDimensions.y - expectedLength), 0.01);
+		EXPECT_LE(std::abs(boundDimensions.z - expectedLength), 0.01);
 
-		// Ensure that the bounding box is indeed in the location designated by the tree position
-		auto boundsMax = expectedBounds.max();
-		auto boundsMin = expectedBounds.min();
-		auto boundLength = boundsMax - boundsMin;
-		for (int i = 0; i < treePosition.size(); i++)
-		{
-			uint8_t childIndex = treePosition[i];
-			boundLength = boundLength / 2;
+		// Derive the exact expected bounds from the production tree-position utility.
+		// This avoids duplicating the octree child-index mapping in the test helper.
+		auto expectedNodeBounds = repo::lib::pointcloud::PointCloudUtils::getBoundsFromTreePosition(
+			treePosition,
+			expectedBounds);
 
-			switch (childIndex)
-			{
-			case 0:
-				boundsMin = boundsMin + (boundLength * repo::lib::RepoVector3D64(0, 0, 1));
-				boundsMax = boundsMax - (boundLength * repo::lib::RepoVector3D64(1, 1, 0));
-				break;
-			case 1:
-				boundsMin = boundsMin + (boundLength * repo::lib::RepoVector3D64(1, 0, 1));
-				boundsMax = boundsMax - (boundLength * repo::lib::RepoVector3D64(0, 1, 0));
-				break;
-			case 2:
-				boundsMin = boundsMin + (boundLength * repo::lib::RepoVector3D64(1, 1, 1));
-				boundsMax = boundsMax - (boundLength * repo::lib::RepoVector3D64(0, 0, 0));
-				break;
-			case 3:
-				boundsMin = boundsMin + (boundLength * repo::lib::RepoVector3D64(0, 1, 1));
-				boundsMax = boundsMax - (boundLength * repo::lib::RepoVector3D64(1, 0, 0));
-				break;
-			case 4:
-				boundsMin = boundsMin + (boundLength * repo::lib::RepoVector3D64(0, 0, 0));
-				boundsMax = boundsMax - (boundLength * repo::lib::RepoVector3D64(1, 1, 1));
-				break;
-			case 5:
-				boundsMin = boundsMin + (boundLength * repo::lib::RepoVector3D64(1, 0, 0));
-				boundsMax = boundsMax - (boundLength * repo::lib::RepoVector3D64(0, 1, 1));
-				break;
-			case 6:
-				boundsMin = boundsMin + (boundLength * repo::lib::RepoVector3D64(1, 1, 0));
-				boundsMax = boundsMax - (boundLength * repo::lib::RepoVector3D64(0, 0, 1));
-				break;
-			case 7:
-				boundsMin = boundsMin + (boundLength * repo::lib::RepoVector3D64(0, 1, 0));
-				boundsMax = boundsMax - (boundLength * repo::lib::RepoVector3D64(1, 0, 1));
-				break;
-			}
-		}
-		
-		EXPECT_THAT(bounds.min(), boundsMin);
-		EXPECT_THAT(bounds.max(), boundsMax);
+		EXPECT_THAT(bounds.min(), Eq(expectedNodeBounds.min()));
+		EXPECT_THAT(bounds.max(), Eq(expectedNodeBounds.max()));
 	}
 }
 

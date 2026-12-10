@@ -21,13 +21,15 @@
 #include "repo/core/model/bson/repo_node_point.h"
 #include "repo/manipulator/modelutility/repo_scene_builder.h"
 #include "repo/lib/point_cloud/repo_point_cloud_utils.h"
+#include <cstdint>
+#include <algorithm>
 
 namespace repo {
 	namespace manipulator {
 		namespace modelconvertor {
 
 			#define REPO_PC_CHUNKING_DEPTH 7
-			#define REPO_PC_CHUNKING_MAXPOINTS 1000000
+			#define REPO_PC_CHUNKING_MAXPOINTS 10000000
 
 
 			class AbstractPointCloudImport : public AbstractModelImport
@@ -57,6 +59,12 @@ namespace repo {
 				*/
 				repo::core::model::RepoScene* importModel(std::string filePath, std::string fileName, std::shared_ptr<repo::core::handler::AbstractDatabaseHandler> handler, uint8_t& errMsg);
 
+				static int64_t calculateChunkLimit(int64_t allPoints)
+				{
+					int64_t limit = allPoints / 20;
+					return std::min(limit, static_cast<int64_t>(REPO_PC_CHUNKING_MAXPOINTS));
+				}
+
 			protected:
 
 				// Can be set by child to use raw input instead of rotating it by 270 degrees on the X axis
@@ -80,6 +88,8 @@ namespace repo {
 
 				std::vector<std::unique_ptr<repo::core::model::PointNode>> nodes;
 				std::vector<int> nodeIndices;
+
+				int64_t chunkLimit = 0;
 
 				void createNode(
 					repo::lib::RepoBounds bounds,
