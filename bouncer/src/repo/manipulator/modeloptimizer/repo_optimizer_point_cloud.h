@@ -172,7 +172,8 @@ namespace repo {
 			public:
 				PointCloudOptimizer(
 					repo::core::handler::AbstractDatabaseHandler* handler,
-					repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter
+					repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter,
+					int numThreads
 				);
 
 				void processScene(
@@ -185,6 +186,7 @@ namespace repo {
 			private:
 				repo::core::handler::AbstractDatabaseHandler* handler;
 				repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter;
+				int numThreads;
 
 				std::unique_ptr<OctreeNode> processChunk(
 					std::string database,

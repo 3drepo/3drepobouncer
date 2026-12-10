@@ -29,8 +29,15 @@ namespace repo {
 				*/
 				bool splitByFloor;
 
+				/*
+				* The number of threads used for the model optimisation.
+				* Currently only used for point cloud models
+				*/
+				int numThreads;
+
 				WebBufferConfig():
-					splitByFloor(false)
+					splitByFloor(false),
+					numThreads(0)
 				{
 				}
 			};

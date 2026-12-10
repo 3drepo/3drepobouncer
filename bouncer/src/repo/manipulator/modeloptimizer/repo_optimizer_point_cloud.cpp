@@ -38,10 +38,12 @@ using namespace repo::core::handler::database::query;
 
 PointCloudOptimizer::PointCloudOptimizer(
 	repo::core::handler::AbstractDatabaseHandler* handler,
-	repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter)
+	repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter,
+	int numThreads)
 	:
 	handler(handler),
-	exporter(exporter)
+	exporter(exporter),
+	numThreads(numThreads ? numThreads : std::thread::hardware_concurrency())
 {
 }
 
@@ -132,11 +134,8 @@ void PointCloudOptimizer::processScene(
 		}
 	};
 
-	// Create and launch the threads
-	// TODO FT: From config somewhere?
-	// Also a flag for further optimisation. These chunks are quite hefty, we might
-	// not want to run more than four threads or so at the same time.
-	int numThreads = std::thread::hardware_concurrency();
+	// Create and launch the threads.
+	// Number of threads comes from the model import config.
 	std::vector<std::jthread> threads;
 	for (int i = 0; i < numThreads; i++)
 		threads.emplace_back(std::jthread(chunkProcessingThread));

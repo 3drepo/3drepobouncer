@@ -229,7 +229,7 @@ bool SceneManager::generateWebViewBuffers(
 			}
 
 			auto cloudBounds = scene->getSceneBoundingBox();
-			repo::manipulator::modeloptimizer::PointCloudOptimizer pcOpt(handler, exporter.get());
+			repo::manipulator::modeloptimizer::PointCloudOptimizer pcOpt(handler, exporter.get(), config.numThreads);
 			pcOpt.processScene(
 				scene->getDatabaseName(),
 				scene->getProjectName(),
