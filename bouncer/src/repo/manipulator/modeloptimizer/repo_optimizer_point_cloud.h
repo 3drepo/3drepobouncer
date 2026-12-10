@@ -24,6 +24,9 @@
 #include "../../lib/datastructure/repo_structs.h"
 #include "../../core/handler/fileservice/repo_blob_files_handler.h"
 #include <repo/core/model/bson/repo_node_streaming_point.h>
+#include <filesystem>
+#include <atomic>
+#include <mutex>
 
 namespace repo {
 	namespace manipulator {
@@ -64,6 +67,62 @@ namespace repo {
 
 				// Point data
 				std::unique_ptr<std::vector<repo::core::model::PointData>> points;
+
+				// Location of the point data if it has been offloaded to a TemporaryPointStore
+				bool pointsOffloaded = false;
+				uint64_t offloadOffset = 0;
+				uint64_t offloadCount = 0;
+			};
+
+			// Temporary file that is removed by the OS once its last handle is closed,
+			// including when the process crashes or is killed.
+			// Linux: the file is unlinked straight after creation.
+			// Windows: the file is opened with FILE_FLAG_DELETE_ON_CLOSE.
+			// Reads and writes use explicit offsets, so concurrent access is safe.
+			class SelfDeletingTempFile
+			{
+			public:
+				SelfDeletingTempFile(const std::filesystem::path& path);
+				~SelfDeletingTempFile();
+
+				SelfDeletingTempFile(const SelfDeletingTempFile&) = delete;
+				SelfDeletingTempFile& operator=(const SelfDeletingTempFile&) = delete;
+
+				void writeAt(uint64_t offset, const void* data, uint64_t size);
+				void readAt(uint64_t offset, void* data, uint64_t size);
+
+			private:
+				std::filesystem::path path;
+#ifdef _WIN32
+				void* handle; // HANDLE
+#else
+				int fd;
+#endif
+			};
+
+			// Single temporary file used to offload the point data of OctreeNodes
+			// and load it back on demand. Thread-safe.
+			class TemporaryPointStore
+			{
+			public:
+				TemporaryPointStore(const std::filesystem::path& path);
+
+				// Writes the node's points to the file and releases them from memory
+				void offload(OctreeNode* node);
+
+				// Restores the node's points from the file, if they were offloaded
+				void load(OctreeNode* node);
+
+			private:
+				// Plain on-disk representation of a PointData
+				struct PackedPoint
+				{
+					double x, y, z;
+					float r, g, b, a;
+				};
+
+				SelfDeletingTempFile file;
+				std::atomic<uint64_t> writePosition{ 0 };
 			};
 
 			class Octree
@@ -73,7 +132,9 @@ namespace repo {
 
 				void project(const repo::core::model::PointData& point);
 
-				void subsampleTree(repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter);
+				void subsampleTree(
+					repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter,
+					TemporaryPointStore* store = nullptr);
 
 				void addNode(std::unique_ptr<OctreeNode> node, std::vector<uint8_t> nodePosition);
 
@@ -101,7 +162,8 @@ namespace repo {
 
 				void subsample(
 					repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter,
-					OctreeNode* node);
+					OctreeNode* node,
+					TemporaryPointStore* store);
 
 			};
 

@@ -19,6 +19,18 @@
 #include "repo/lib/point_cloud/repo_point_cloud_utils.h"
 #include <queue>
 #include <repo/manipulator/modelconvertor/import/repo_model_import_point_cloud_abstract.h>
+#include <algorithm>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#endif
 
 using namespace repo::lib;
 using namespace repo::manipulator::modeloptimizer;
@@ -74,6 +86,13 @@ void PointCloudOptimizer::processScene(
 	// Before processing, setup the final octree structure
 	auto octree = Octree(REPO_PC_CHUNKING_DEPTH, cloudBounds, {});
 
+	// Temporary file holding the points of the processed chunk roots until the final pass.
+	// A random UUID is added so that concurrent processes working on the same revision
+	// (e.g. a retried job) don't collide on the file name and fail to create the file.
+	TemporaryPointStore chunkRootStore(
+		std::filesystem::temp_directory_path() /
+		(revId.toString() + "_" + repo::lib::RepoUUID::createUUID().toString() + "_temporaryChunkRoots.bin"));
+
 	// Mutexes
 	std::mutex queueMutex{};
 	std::mutex treeMutex{};
@@ -101,6 +120,9 @@ void PointCloudOptimizer::processScene(
 			// Process chunk
 			auto processedNode = processChunk(database, collection, chunk.get());
 
+			// Offload the retained points so they don't stay in memory until the final pass
+			chunkRootStore.offload(processedNode.get());
+
 			// After processing, lock overall tree and insert the processed node
 			{
 				std::scoped_lock treeLock{ treeMutex };
@@ -126,7 +148,7 @@ void PointCloudOptimizer::processScene(
 	repoInfo << "Finished processing all chunks. Merging trees.";
 
 	// After processing all, subsample the tree again
-	octree.subsampleTree(exporter);
+	octree.subsampleTree(exporter, &chunkRootStore);
 
 	// Then export the root
 	exporter->addTreeNode((octree.getRoot()->points.get()), std::vector<uint8_t>());
@@ -292,7 +314,8 @@ void Octree::project(const repo::core::model::PointData& point)
 
 void Octree::subsample(
 	repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter,
-	OctreeNode* node)
+	OctreeNode* node,
+	TemporaryPointStore* store)
 {
 	// Check if the node is a leaf
 
@@ -306,7 +329,7 @@ void Octree::subsample(
 	for (int i = 0; i < 8; i++)
 	{
        if (node->children[i] != nullptr)
-			subsample(exporter, node->children[i].get());
+			subsample(exporter, node->children[i].get(), store);
 	}
 
 	// Then we subsample ourselves
@@ -319,6 +342,11 @@ void Octree::subsample(
 		// If there is no child attached to this, continue
 		if (child == nullptr)
 			continue;
+
+		// Load offloaded points on demand. They are released again once this child
+		// is processed, so only one offloaded node is held in memory at a time.
+		if (store)
+			store->load(child);
 
 		auto reducedPoints = std::make_unique<std::vector<repo::core::model::PointData>>();
 
@@ -398,8 +426,15 @@ void Octree::subsample(
 		}
 	}
 
-	// After extracting sample points from all children, assign them to this node
+	// After extracting sample points from all children, assign them to this node.
+	// The sample is retained until the final tree pass, so release any excess capacity.
+	sample->shrink_to_fit();
 	node->points = std::move(sample);
+
+	// Completed samples wait for their parent to be processed. Without offloading,
+	// the samples of all pending siblings along the traversal path accumulate in memory.
+	if (store)
+		store->offload(node);
 
 	// Now that the children are all exported, release the child nodes
 	for (int i = 0; i < 8; i++)
@@ -408,11 +443,200 @@ void Octree::subsample(
 	}
 }
 
-void Octree::subsampleTree(repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter)
+void Octree::subsampleTree(
+	repo::manipulator::modelconvertor::AbstractPointCloudExport* exporter,
+	TemporaryPointStore* store)
 {
 	// Post order depth first tree traversal
 
-	subsample(exporter, root.get());
+	subsample(exporter, root.get(), store);
+
+	// If the root itself was offloaded (e.g. a single chunk at the root), restore it
+	if (store)
+		store->load(root.get());
+}
+
+#ifdef _WIN32
+
+SelfDeletingTempFile::SelfDeletingTempFile(const std::filesystem::path& path)
+	: path(path)
+{
+	HANDLE h = ::CreateFileW(
+		path.c_str(),
+		GENERIC_READ | GENERIC_WRITE,
+		0,
+		nullptr,
+		CREATE_NEW,
+		FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE,
+		nullptr);
+
+	if (h == INVALID_HANDLE_VALUE)
+		throw repo::lib::RepoException("Could not create temporary file " + path.string() + " (error " + std::to_string(::GetLastError()) + ")");
+
+	handle = h;
+}
+
+SelfDeletingTempFile::~SelfDeletingTempFile()
+{
+	// Closing the last handle deletes the file (FILE_FLAG_DELETE_ON_CLOSE)
+	::CloseHandle(static_cast<HANDLE>(handle));
+}
+
+void SelfDeletingTempFile::writeAt(uint64_t offset, const void* data, uint64_t size)
+{
+	auto ptr = static_cast<const uint8_t*>(data);
+	while (size > 0)
+	{
+		DWORD toWrite = static_cast<DWORD>(std::min<uint64_t>(size, 1u << 30));
+		OVERLAPPED ov = {};
+		ov.Offset = static_cast<DWORD>(offset & 0xFFFFFFFF);
+		ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
+		DWORD written = 0;
+		if (!::WriteFile(static_cast<HANDLE>(handle), ptr, toWrite, &written, &ov) || written == 0)
+			throw repo::lib::RepoException("Failed to write to temporary file " + path.string());
+		ptr += written;
+		offset += written;
+		size -= written;
+	}
+}
+
+void SelfDeletingTempFile::readAt(uint64_t offset, void* data, uint64_t size)
+{
+	auto ptr = static_cast<uint8_t*>(data);
+	while (size > 0)
+	{
+		DWORD toRead = static_cast<DWORD>(std::min<uint64_t>(size, 1u << 30));
+		OVERLAPPED ov = {};
+		ov.Offset = static_cast<DWORD>(offset & 0xFFFFFFFF);
+		ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
+		DWORD read = 0;
+		if (!::ReadFile(static_cast<HANDLE>(handle), ptr, toRead, &read, &ov) || read == 0)
+			throw repo::lib::RepoException("Failed to read from temporary file " + path.string());
+		ptr += read;
+		offset += read;
+		size -= read;
+	}
+}
+
+#else
+
+SelfDeletingTempFile::SelfDeletingTempFile(const std::filesystem::path& path)
+	: path(path)
+{
+	fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	if (fd < 0)
+		throw repo::lib::RepoException("Could not create temporary file " + path.string() + " (errno " + std::to_string(errno) + ")");
+
+	// Remove the name immediately. The data lives on while fd is open and is
+	// reclaimed by the kernel when the descriptor closes, even on a crash.
+	if (::unlink(path.c_str()) != 0)
+	{
+		int err = errno;
+		::close(fd);
+		throw repo::lib::RepoException("Could not unlink temporary file " + path.string() + " (errno " + std::to_string(err) + ")");
+	}
+}
+
+SelfDeletingTempFile::~SelfDeletingTempFile()
+{
+	::close(fd);
+}
+
+void SelfDeletingTempFile::writeAt(uint64_t offset, const void* data, uint64_t size)
+{
+	auto ptr = static_cast<const uint8_t*>(data);
+	while (size > 0)
+	{
+		ssize_t written = ::pwrite(fd, ptr, size, static_cast<off_t>(offset));
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written <= 0)
+			throw repo::lib::RepoException("Failed to write to temporary file " + path.string());
+		ptr += written;
+		offset += written;
+		size -= written;
+	}
+}
+
+void SelfDeletingTempFile::readAt(uint64_t offset, void* data, uint64_t size)
+{
+	auto ptr = static_cast<uint8_t*>(data);
+	while (size > 0)
+	{
+		ssize_t read = ::pread(fd, ptr, size, static_cast<off_t>(offset));
+		if (read < 0 && errno == EINTR)
+			continue;
+		if (read <= 0)
+			throw repo::lib::RepoException("Failed to read from temporary file " + path.string());
+		ptr += read;
+		offset += read;
+		size -= read;
+	}
+}
+
+#endif
+
+TemporaryPointStore::TemporaryPointStore(const std::filesystem::path& path)
+	: file(path)
+{
+}
+
+void TemporaryPointStore::offload(OctreeNode* node)
+{
+	static_assert(std::is_trivially_copyable_v<PackedPoint>);
+
+	if (node == nullptr || node->pointsOffloaded)
+		return;
+
+	uint64_t count = node->points ? node->points->size() : 0;
+	uint64_t numBytes = count * sizeof(PackedPoint);
+
+	std::vector<PackedPoint> packed;
+	packed.reserve(count);
+	if (count > 0)
+	{
+		for (auto& p : *(node->points))
+		{
+			packed.push_back({
+				p.position.x, p.position.y, p.position.z,
+				p.colour.r, p.colour.g, p.colour.b, p.colour.a });
+		}
+	}
+	node->points.reset();
+
+	// Reserve a region of the file atomically, then write without locking
+	node->offloadOffset = writePosition.fetch_add(numBytes);
+	if (numBytes > 0)
+		file.writeAt(node->offloadOffset, packed.data(), numBytes);
+
+	node->offloadCount = count;
+	node->pointsOffloaded = true;
+}
+
+void TemporaryPointStore::load(OctreeNode* node)
+{
+	if (node == nullptr || !node->pointsOffloaded)
+		return;
+
+	auto points = std::make_unique<std::vector<repo::core::model::PointData>>();
+	uint64_t numBytes = node->offloadCount * sizeof(PackedPoint);
+
+	if (numBytes > 0)
+	{
+		std::vector<PackedPoint> packed(node->offloadCount);
+		file.readAt(node->offloadOffset, packed.data(), numBytes);
+
+		points->reserve(node->offloadCount);
+		for (auto& p : packed)
+		{
+			points->emplace_back(
+				repo::lib::RepoVector3D64(p.x, p.y, p.z),
+				repo::lib::repo_color4d_t(p.r, p.g, p.b, p.a));
+		}
+	}
+
+	node->points = std::move(points);
+	node->pointsOffloaded = false;
 }
 
 void Octree::addNode(std::unique_ptr<OctreeNode> node, std::vector<uint8_t> nodePosition)

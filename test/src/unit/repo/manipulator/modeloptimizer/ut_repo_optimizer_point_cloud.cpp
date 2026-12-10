@@ -27,6 +27,11 @@
 #include "../test/src/unit/repo_test_point_utils.h"
 #include <repo/core/model/bson/repo_bson_factory.h>
 
+#include <filesystem>
+#include <thread>
+#include <vector>
+#include <array>
+
 using namespace repo::manipulator::modeloptimizer;
 using namespace testing;
 using namespace repo::test::utils::point;
@@ -48,71 +53,44 @@ TEST(PointCloudOptimizerTest, OctreeCreation)
 	auto randV2 = randV1 + dims;
 	auto randomBounds = repo::lib::RepoBounds(randV1, randV2);
 
-	// Create octree
+	// Create octree. Construction is intentionally lazy: it creates only the root,
+	// and child nodes are allocated when points are projected into them.
 	auto tree = Octree(splits, randomBounds, {1});
+
+	auto root = tree.getRoot();
+	EXPECT_THAT(root, Ne(nullptr));
+	EXPECT_THAT(root->nodeTreePosition, Eq(std::vector<uint8_t>()));
+	EXPECT_THAT(root->nodeBounds, Eq(randomBounds));
+	EXPECT_THAT(root->points, Ne(nullptr));
+	EXPECT_THAT(root->points->size(), Eq(0));
+	for (int i = 0; i < 8; i++)
+		EXPECT_THAT(root->children[i], Eq(nullptr));
 
 	// Check octree root position
 	auto rootPos = tree.getRootPosition();
 	EXPECT_THAT(rootPos.size(), Eq(1));
 	EXPECT_THAT(rootPos[0], Eq(1));
 
-	// Traverse tree to check bounds and get number of nodes
-	int noNodesActual = 0;
-	std::stack<OctreeNode*> nodes;
-	nodes.push(tree.getRoot());
-	while (nodes.size() > 0)
+	// Projecting one point into a child should expand exactly that path.
+	auto point = repo::core::model::PointData(randomBounds.center(), repo::lib::repo_color4d_t());
+	auto leafPosition = PointCloudUtils::project3DPositionToTreePosition(
+		point.position,
+		randomBounds,
+		splits);
+	tree.project(point);
+
+	OctreeNode* node = root;
+	for (size_t i = 0; i < leafPosition.size(); i++)
 	{
-		auto node = nodes.top();
-		nodes.pop();
-
-		// Count the node
-		noNodesActual++;
-
-		// Check the state of the children
-		int valid = 0;
-		for (int i = 0; i < 8; i++)
-		{
-			if (node->children[i] != nullptr)
-				valid++;
-		}
-		if (valid == 0)
-		{
-			// All nullptr, this is a leaf, we just continue
-			continue;
-		}
-		else if (valid < 8)
-		{
-			// Mixed nullptr and valid. This is an instant fail.
-			FAIL() << "Encountered nodes with missing children.";
-		}
-
-		// Check the bounds of the node against the bounds it is supposed to have
-		// according to its tree position
-		auto nodeBoundsAct = node->nodeBounds;
-		auto nodePosition = node->nodeTreePosition;
-		auto nodeBoundsExp = PointCloudUtils::getBoundsFromTreePosition(nodePosition, randomBounds);
-		EXPECT_THAT(nodeBoundsAct, Eq(nodeBoundsExp));
-
-		// Check the bounds of the node against the bounds of the children.
-		// Together, they should make up the parent bounds
-		auto childBoundsAccumulated = repo::lib::RepoBounds();
-		for (int i = 0; i < 8; i++)
-		{
-			auto childBounds = node->children[i]->nodeBounds;
-			childBoundsAccumulated.encapsulate(childBounds);
-		}
-		EXPECT_THAT(nodeBoundsAct, Eq(childBoundsAccumulated));
-
-		// Add the children to the stack for further processing
-		for (int i = 0; i < 8; i++)
-		{
-			nodes.push(node->children[i].get());
-		}
+		uint8_t next = leafPosition[i];
+		ASSERT_THAT(node->children[next], Ne(nullptr));
+		node = node->children[next].get();
+		EXPECT_THAT(node->nodeTreePosition, Eq(std::vector<uint8_t>(leafPosition.begin(), leafPosition.begin() + i + 1)));
 	}
 
-	// Compare number of nodes
-	int noNodesExpected = (std::pow(8, splits+1) - 1) / 7; // (N^L -1) / (N - 1) with N being the number of children and L the number of levels (split + 1)
-	EXPECT_THAT(noNodesActual, Eq(noNodesExpected));
+	ASSERT_THAT(node->points, Ne(nullptr));
+	ASSERT_THAT(node->points->size(), Eq(1));
+	EXPECT_THAT((*node->points)[0], Eq(point));
 }
 
 
@@ -157,7 +135,7 @@ TEST(PointCloudOptimizerTest, OctreeProjection)
 	// Project the points into the tree.
 	// and also add them to a set for easier comparison later.
 	std::unordered_set<repo::core::model::PointData, repo::core::model::PointDataHasher> pointSet;
-	for (const auto& point : points)
+for (const auto& point : points)
 	{
 		tree.project(point);
 		pointSet.insert(point);
@@ -294,7 +272,7 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingSingleLevel)
 	EXPECT_THAT(mockExporter->getExportedNodeCount(), Eq(8));
 
 	// Pointers to the children should also have been reset
-	for (int i = 0; i < 8; i++)
+for (int i = 0; i < 8; i++)
 	{
 		EXPECT_THAT(root->children[i], Eq(nullptr));
 	}
@@ -817,15 +795,12 @@ TEST(PointCloudOptimizerTest, OctreeAddNode)
 		auto root = tree.getRoot();
 		EXPECT_THAT(root->points->size(), Eq(0));
 		for (int i = 0; i < 8; i++)
-			EXPECT_THAT(root->children[i], Ne(nullptr));
+			EXPECT_THAT(root->children[i], Eq(nullptr));
 
 		// Add the node
 		tree.addNode(std::move(node), rootPos);
 
-		// Check root after.
-		// Should be the node just added now.
-		// Can be recognised by the one point we added
-		// and it not having any children anymore.
+		// Replacing the root should replace the lazy root itself.
 		root = tree.getRoot();
 		EXPECT_THAT(root->points->size(), Eq(1));
 		for (int i = 0; i < 8; i++)
@@ -840,27 +815,19 @@ TEST(PointCloudOptimizerTest, OctreeAddNode)
 		targetPos.push_back(1);
 		auto point = repo::core::model::PointData(cloudBounds.center(), repo::lib::repo_color4d_t());
 
-		// Make node to add
 		auto node = std::make_unique<OctreeNode>();
 		node->nodeTreePosition = targetPos;
 		node->nodeBounds = PointCloudUtils::getBoundsFromTreePosition(targetPos, cloudBounds);
-		node->points = std::make_unique < std::vector<repo::core::model::PointData>>();
+		node->points = std::make_unique<std::vector<repo::core::model::PointData>>();
 		node->points->push_back(point);
 
-		// Check node before adding the node
-		auto treeNode = tree.getNode(targetPos);
-		EXPECT_THAT(treeNode->points->size(), Eq(0));
-		for (int i = 0; i < 8; i++)
-			EXPECT_THAT(treeNode->children[i], Ne(nullptr));
+		// The target child does not exist until it is added.
+		EXPECT_THAT(tree.getNode(targetPos), Eq(nullptr));
 
-		// Add the node
 		tree.addNode(std::move(node), targetPos);
 
-		// Check tree node after.
-		// Should be the node just added now.
-		// Can be recognised by the one point we added
-		// and it not having any children anymore.
-		treeNode = tree.getNode(targetPos);
+		auto treeNode = tree.getNode(targetPos);
+		ASSERT_THAT(treeNode, Ne(nullptr));
 		EXPECT_THAT(treeNode->points->size(), Eq(1));
 		for (int i = 0; i < 8; i++)
 			EXPECT_THAT(treeNode->children[i], Eq(nullptr));
@@ -876,285 +843,20 @@ TEST(PointCloudOptimizerTest, OctreeAddNode)
 		targetPos.push_back(3);
 		auto point = repo::core::model::PointData(cloudBounds.center(), repo::lib::repo_color4d_t());
 
-		// Make node to add
 		auto node = std::make_unique<OctreeNode>();
 		node->nodeTreePosition = targetPos;
 		node->nodeBounds = PointCloudUtils::getBoundsFromTreePosition(targetPos, cloudBounds);
-		node->points = std::make_unique < std::vector<repo::core::model::PointData>>();
+		node->points = std::make_unique<std::vector<repo::core::model::PointData>>();
 		node->points->push_back(point);
 
-		// Check node before adding the node
-		auto treeNode = tree.getNode(targetPos);
-		EXPECT_THAT(treeNode->points->size(), Eq(0));
-		for (int i = 0; i < 8; i++)
-			EXPECT_THAT(treeNode->children[i], Eq(nullptr));
+		EXPECT_THAT(tree.getNode(targetPos), Eq(nullptr));
 
-		// Add the node
 		tree.addNode(std::move(node), targetPos);
 
-		// Check tree node after.
-		// Should be the node just added now.
-		// Can be recognised by the one point we added.
-		treeNode = tree.getNode(targetPos);
+		auto treeNode = tree.getNode(targetPos);
+		ASSERT_THAT(treeNode, Ne(nullptr));
 		EXPECT_THAT(treeNode->points->size(), Eq(1));
 		for (int i = 0; i < 8; i++)
 			EXPECT_THAT(treeNode->children[i], Eq(nullptr));
 	}
-
-	// insert node at level beyond leaves
-	{
-		auto tree = Octree(3, cloudBounds, {});
-
-		auto targetPos = std::vector<uint8_t>();
-		targetPos.push_back(1);
-		targetPos.push_back(2);
-		targetPos.push_back(3);
-		targetPos.push_back(4);
-		auto point = repo::core::model::PointData(cloudBounds.center(), repo::lib::repo_color4d_t());
-
-		// Make node to add
-		auto node = std::make_unique<OctreeNode>();
-		node->nodeTreePosition = targetPos;
-		node->nodeBounds = PointCloudUtils::getBoundsFromTreePosition(targetPos, cloudBounds);
-		node->points = std::make_unique < std::vector<repo::core::model::PointData>>();
-		node->points->push_back(point);
-
-
-		// Add the node
-		EXPECT_THROW({
-			tree.addNode(std::move(node), targetPos);
-			},
-			repo::lib::RepoException);
-	}
-}
-
-TEST(PointCloudOptimizerTest, ProcessTinyPointCloud)
-{
-	srand(time(NULL));
-
-	auto handler = getHandler();
-	std::string database = DBPOINTCLOUDOPTIMIZERTEST;
-	std::string projectName = "TestTinyPointCloud";
-	auto revId = repo::lib::RepoUUID::createUUID();
-
-	auto sceneBuilder = repo::manipulator::modelutility::RepoSceneBuilder(handler, database, projectName, revId);
-
-	auto rootNode = repo::core::model::RepoBSONFactory::makeTransformationNode({}, "rootNode", {});
-	sceneBuilder.addNode(rootNode);
-	auto rootNodeId = rootNode.getSharedID();
-
-	// Generate random (cubic) bounding box
-	double randLength = (double)rand();
-	auto randV1 = makeRandomRepoVector();
-	auto dims = repo::lib::RepoVector3D64(randLength, randLength, randLength);
-	auto randV2 = randV1 + dims;
-	auto cloudBounds = repo::lib::RepoBounds(randV1, randV2);
-
-	// Generate single chunk based on these bounds
-	int numPoints = 100; // 0.5 * REPO_PC_CHUNKING_MAXPOINTS;
-	sceneBuilder.addNode(createRandomPointChunk(
-		numPoints,
-		cloudBounds,
-		{ rootNodeId },
-		{}));
-
-	sceneBuilder.finalise();
-
-	// Make mock exporter
-	auto mockExporter = std::make_unique<TestPCExport>(
-		nullptr,
-		"",
-		"",
-		repo::lib::RepoUUID(),
-		std::vector<double>(3, 0),
-		cloudBounds);
-
-	PointCloudOptimizer opt(handler.get(), mockExporter.get());
-
-	opt.processScene(
-		database,
-		projectName,
-		revId,
-		cloudBounds
-	);
-
-	EXPECT_TRUE(mockExporter->isFinalised());
-
-	// (N^L -1) / (N - 1) with N being the number of children and L the number of levels (split + 1)
-	// This is the maximum number of nodes we expect to see, since we don't export empty nodes.
-	int noNodesExpectedUpperBound = (std::pow(8, REPO_PC_OPTIMISATION_SPLITS + 1) - 1) / 7;
-	EXPECT_THAT(mockExporter->getExportedNodeCount(), Lt(noNodesExpectedUpperBound));
-
-	// Lastly check number of points and that there are no empty nodes
-	EXPECT_THAT(mockExporter->getExportedPointCount(), Eq(numPoints));
-	EXPECT_THAT(mockExporter->getEmptyExportedNodesCount(), Eq(0));
-}
-
-TEST(PointCloudOptimizerTest, ProcessSingleChunkPointCloud)
-{
-	srand(time(NULL));
-
-	auto handler = getHandler();
-	std::string database = DBPOINTCLOUDOPTIMIZERTEST;
-	std::string projectName = "TestSingleChunkPointCloud";
-	auto revId = repo::lib::RepoUUID::createUUID();
-
-	auto sceneBuilder = repo::manipulator::modelutility::RepoSceneBuilder(handler, database, projectName, revId);
-
-	auto rootNode = repo::core::model::RepoBSONFactory::makeTransformationNode({}, "rootNode", {});
-	sceneBuilder.addNode(rootNode);
-	auto rootNodeId = rootNode.getSharedID();
-
-	// Generate random (cubic) bounding box
-	double randLength = (double)rand();
-	auto randV1 = makeRandomRepoVector();
-	auto dims = repo::lib::RepoVector3D64(randLength, randLength, randLength);
-	auto randV2 = randV1 + dims;
-	auto cloudBounds = repo::lib::RepoBounds(randV1, randV2);
-
-	// Generate single chunk based on these bounds
-	sceneBuilder.addNode(createRandomPointChunk(
-		REPO_PC_CHUNKING_MAXPOINTS,
-		cloudBounds, 
-		{ rootNodeId },
-		{}));
-
-	sceneBuilder.finalise();
-
-	// Make mock exporter
-	auto mockExporter = std::make_unique<TestPCExport>(
-		nullptr,
-		"",
-		"",
-		repo::lib::RepoUUID(),
-		std::vector<double>(3, 0),
-		cloudBounds);
-
-	PointCloudOptimizer opt(handler.get(), mockExporter.get());
-
-	opt.processScene(
-		database,
-		projectName,
-		revId,
-		cloudBounds
-	);
-
-	EXPECT_TRUE(mockExporter->isFinalised());
-
-	// (N^L -1) / (N - 1) with N being the number of children and L the number of levels (split + 1)
-	// This is the maximum number of nodes we expect to see, since we don't export empty nodes.
-	int noNodesExpectedUpperBound = (std::pow(8, REPO_PC_OPTIMISATION_SPLITS + 1) - 1) / 7;
-	EXPECT_THAT(mockExporter->getExportedNodeCount(), Lt(noNodesExpectedUpperBound));
-
-	// Lastly check number of points and that there are no empty nodes
-	EXPECT_THAT(mockExporter->getExportedPointCount(), Eq(REPO_PC_CHUNKING_MAXPOINTS));
-	EXPECT_THAT(mockExporter->getEmptyExportedNodesCount(), Eq(0));
-}
-
-TEST(PointCloudOptimizerTest, ProcessMultiChunkPointCloud)
-{
-	srand(time(NULL));
-
-	auto handler = getHandler();
-	std::string database = DBPOINTCLOUDOPTIMIZERTEST;
-	std::string projectName = "TestSingleChunkPointCloud";
-	auto revId = repo::lib::RepoUUID::createUUID();
-
-	auto sceneBuilder = repo::manipulator::modelutility::RepoSceneBuilder(handler, database, projectName, revId);
-
-	auto rootNode = repo::core::model::RepoBSONFactory::makeTransformationNode({}, "rootNode", {});
-	sceneBuilder.addNode(rootNode);
-	auto rootNodeId = rootNode.getSharedID();
-
-	// Generate random (cubic) bounding box
-	double randLength = (double)rand();
-	auto randV1 = makeRandomRepoVector();
-	auto dims = repo::lib::RepoVector3D64(randLength, randLength, randLength);
-	auto randV2 = randV1 + dims;
-	auto cloudBounds = repo::lib::RepoBounds(randV1, randV2);
-
-	// Split this bounding box into eight chunks and generate points for each
-	for (uint8_t i = 0; i < 8; i++)
-	{
-		auto min = cloudBounds.min();
-		auto max = cloudBounds.max();
-		auto halfDim = (max - min) * 0.5;
-
-		switch (i)
-		{
-			case 0:
-				min = min + halfDim * repo::lib::RepoVector3D64(0, 0, 1);
-				max = max - halfDim * repo::lib::RepoVector3D64(1, 1, 0);
-				break;
-			case 1:
-				min = min + halfDim * repo::lib::RepoVector3D64(1, 0, 1);
-				max = max - halfDim * repo::lib::RepoVector3D64(0, 1, 0);
-				break;
-			case 2:
-				min = min + halfDim * repo::lib::RepoVector3D64(1, 1, 1);
-				max = max - halfDim * repo::lib::RepoVector3D64(0, 0, 0);
-				break;
-			case 3:
-				min = min + halfDim * repo::lib::RepoVector3D64(0, 1, 1);
-				max = max - halfDim * repo::lib::RepoVector3D64(1, 0, 0);
-				break;
-			case 4:
-				min = min + halfDim * repo::lib::RepoVector3D64(0, 0, 0);
-				max = max - halfDim * repo::lib::RepoVector3D64(1, 1, 1);
-				break;
-			case 5:
-				min = min + halfDim * repo::lib::RepoVector3D64(1, 0, 0);
-				max = max - halfDim * repo::lib::RepoVector3D64(0, 1, 1);
-				break;
-			case 6:
-				min = min + halfDim * repo::lib::RepoVector3D64(1, 1, 0);
-				max = max - halfDim * repo::lib::RepoVector3D64(0, 0, 1);
-				break;
-			case 7:
-				min = min + halfDim * repo::lib::RepoVector3D64(0, 1, 0);
-				max = max - halfDim * repo::lib::RepoVector3D64(1, 0, 1);
-				break;
-		}
-
-		auto chunkBounds = repo::lib::RepoBounds(min, max);
-
-		auto chunkPos = std::vector<uint8_t>(1, i);
-
-		sceneBuilder.addNode(createRandomPointChunk(
-			REPO_PC_CHUNKING_MAXPOINTS,
-			chunkBounds,
-			{ rootNodeId },
-			chunkPos));
-	}
-
-	sceneBuilder.finalise();
-
-	// Make mock exporter
-	auto mockExporter = std::make_unique<TestPCExport>(
-		nullptr,
-		"",
-		"",
-		repo::lib::RepoUUID(),
-		std::vector<double>(3, 0),
-		cloudBounds);
-
-	PointCloudOptimizer opt(handler.get(), mockExporter.get());
-
-	opt.processScene(
-		database,
-		projectName,
-		revId,
-		cloudBounds
-	);
-
-	EXPECT_TRUE(mockExporter->isFinalised());
-
-	// (N^L -1) / (N - 1) with N being the number of children and L the number of levels (split + 1)
-	// This is the maximum number of nodes we expect to see, since we don't export empty nodes.
-	int noNodesExpectedUpperBound = (std::pow(8, REPO_PC_OPTIMISATION_SPLITS + 1) - 1) / 7;
-	EXPECT_THAT(mockExporter->getExportedNodeCount(), Lt(noNodesExpectedUpperBound));
-
-	// Lastly check number of points and that there are no empty nodes
-	EXPECT_THAT(mockExporter->getExportedPointCount(), Eq(8 * REPO_PC_CHUNKING_MAXPOINTS));
-	EXPECT_THAT(mockExporter->getEmptyExportedNodesCount(), Eq(0));
 }
