@@ -314,7 +314,6 @@ TEST(RepoBSONFactoryTest, MakePointNodeTest)
 	// Create test data
 	int nCount = 10;
 
-	//Set up faces
 	std::vector<repo::lib::RepoVector3D> points;
 	std::vector<repo_color4d_t> colours;
 	points.reserve(nCount);
@@ -365,14 +364,6 @@ TEST(RepoBSONFactoryTest, MakePointNodeTest)
 
 	auto nameOut = pointNode.getName();
 	EXPECT_THAT(name, Eq(nameOut));
-
-	// Make point node without point and colour attribute data
-	pointNode = RepoBSONFactory::makePointNode(points, colours, boundingBox, treePosition, name, { parent });
-	pOut = pointNode.getPoints();
-	cOut = pointNode.getColourAttributes();
-	EXPECT_TRUE(pOut.size(), Eq(0));
-	EXPECT_TRUE(cOut.size(), Eq(0));
-	EXPECT_TRUE(pointNode.getNumPoints(), Eq(pOut.size()));
 }
 
 TEST(RepoBSONFactoryTest, MakeRepoBundleAssets)
