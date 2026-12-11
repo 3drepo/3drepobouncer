@@ -147,11 +147,9 @@ namespace repo {
 				* @param matrix transformation matrix to apply.
 				* @return returns a new object with transformation applied.
 				*/
-				// TODO FT: Revisit whether we really need this
 				PointNode cloneAndApplyTransformation(
 					const repo::lib::RepoMatrix& matrix) const;
 
-				// TODO FT: Revisit whether we really need this
 				void applyTransformation(
 					const repo::lib::RepoMatrix& matrix);
 

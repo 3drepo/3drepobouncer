@@ -99,7 +99,6 @@ void PointNode::serialise(repo::core::model::RepoBSONBuilder& builder) const
 	appendColourAttributes(builder, colourAttributes);
 }
 
-// TODO FT: Revisit whether we really need this
 PointNode PointNode::cloneAndApplyTransformation(
 	const repo::lib::RepoMatrix& matrix) const
 {
@@ -108,7 +107,6 @@ PointNode PointNode::cloneAndApplyTransformation(
 	return copy;
 }
 
-// TODO FT: Revisit whether we really need this
 void PointNode::applyTransformation(
 	const repo::lib::RepoMatrix& matrix)
 {
