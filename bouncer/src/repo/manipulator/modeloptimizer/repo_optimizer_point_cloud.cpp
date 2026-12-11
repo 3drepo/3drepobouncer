@@ -17,9 +17,10 @@
 
 #include "repo_optimizer_point_cloud.h"
 #include "repo/lib/point_cloud/repo_point_cloud_utils.h"
-#include <queue>
 #include <repo/manipulator/modelconvertor/import/repo_model_import_point_cloud_abstract.h>
+#include <queue>
 #include <algorithm>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
