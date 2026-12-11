@@ -1142,10 +1142,16 @@ void checkDocument(
 	std::string database,
 	std::string collection,
 	int binarySampleCount,
-	repo::core::model::RepoBSON& doc)
+	repo::core::model::RepoBSON& doc,
+	bool excludeSharedId = false)
 {
 	EXPECT_TRUE(doc.hasField("_id"));
-	EXPECT_TRUE(doc.hasField("shared_id"));
+
+	// For tests with a projection, we exclude the shared_id
+	if (!excludeSharedId)
+	{
+		EXPECT_TRUE(doc.hasField("shared_id"));
+	}
 
 	bool hasNonBinaryPayload = doc.hasField("non_bin");
 	EXPECT_TRUE(hasNonBinaryPayload);
@@ -1318,6 +1324,7 @@ void checkThreadFindAllByCriteriaWithProjection(
 		}
 
 		// Build projection that will exclude the shared_id field
+		// so we have a projection that actually need to be applied.
 		auto projection = database::query::RepoProjectionBuilder();
 		projection.excludeField("shared_id");
 
@@ -1328,7 +1335,7 @@ void checkThreadFindAllByCriteriaWithProjection(
 		// Go over results, check for presence of the test fields
 		for (auto& doc : results)
 		{
-			checkDocument(handler, database, collection, binarySampleCount, doc);
+			checkDocument(handler, database, collection, binarySampleCount, doc, true);
 			checked++;
 		}
 	}
@@ -1408,6 +1415,7 @@ void checkThreadFindCursorByCriteriaWithProjection(
 			continue;
 
 		// Build projection that will exclude the shared_id field
+		// so we have a projection that actually need to be applied.
 		auto projection = database::query::RepoProjectionBuilder();
 		projection.excludeField("shared_id");
 
@@ -1418,7 +1426,7 @@ void checkThreadFindCursorByCriteriaWithProjection(
 		// Go over results, check for presence of the test fields
 		for (auto doc : *cursor)
 		{
-			checkDocument(handler, database, collection, binarySampleCount, doc);
+			checkDocument(handler, database, collection, binarySampleCount, doc, true);
 			checked++;
 		}
 	}
