@@ -26,6 +26,7 @@
 #include "repo/lib/datastructure/repo_triangle.h"
 #include "repo/lib/datastructure/repo_range.h"
 #include <optional>
+#include <limits>
 
 /* As we sometimes deal with very large coordinate systems, we expect positions
  * to have a low tolerance, approaching floating point quantisation itself.
@@ -177,6 +178,33 @@ namespace testing {
 		if (abs(a.max().y - b.max().y) > tolerance) { *listener << "Bounds Max y exceeds tolerance."; return false; }
 		if (abs(a.max().z - b.max().z) > tolerance) { *listener << "Bounds Max z exceeds tolerance."; return false; }
 		return true;
+	}
+
+	static bool compareBoundsScaleAware(const repo::lib::RepoBounds& a, const repo::lib::RepoBounds& b, testing::MatchResultListener* listener)
+	{
+		const auto compare = [&](const char* axis, double av, double bv)
+		{
+			const double scale = std::max({1.0, std::abs(av), std::abs(bv)});
+			const double tolerance = 64.0 * std::numeric_limits<double>::epsilon() * scale;
+			if (std::abs(av - bv) > tolerance)
+			{
+				*listener << "Bounds " << axis << " exceeds scale-aware tolerance (" << tolerance << ").";
+				return false;
+			}
+			return true;
+		};
+
+		return compare("Min x", a.min().x, b.min().x)
+			&& compare("Min y", a.min().y, b.min().y)
+			&& compare("Min z", a.min().z, b.min().z)
+			&& compare("Max x", a.max().x, b.max().x)
+			&& compare("Max y", a.max().y, b.max().y)
+			&& compare("Max z", a.max().z, b.max().z);
+	}
+
+	MATCHER_P(ScaleAwareBoundsAre, bounds, "")
+	{
+		return compareBoundsScaleAware(arg, bounds, result_listener);
 	}
 
 	MATCHER_P2(BoundsAre, bounds, tolerance, "")

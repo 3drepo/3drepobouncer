@@ -225,87 +225,55 @@ repo::lib::RepoBounds PointCloudUtils::getBoundsFromTreePosition(
 	repo::lib::RepoBounds bounds)
 {
 	auto min = bounds.min();
-	auto dimensions = bounds.max() - bounds.min();
+	auto max = bounds.max();
 
 	for (int i = 0; i < treePosition.size(); i++)
 	{
-		// Split is numbered as such:
-		// ------------------------------ x
-		// |							|
-		// |	0/4		|		1/5		|
-		// |							|
-		// |----------------------------|
-		// |							|
-		// |	3/7		|		2/6		|
-		// |							|
-		// ------------------------------
-		// y
-		// 
-		// 0 to 3 are the top level, 4 to 7 are the bottom level
+		const auto dimensions = (max - min) / 2.0;
+		RepoVector3D64 newMin;
+		RepoVector3D64 newMax;
 
-		uint8_t childIndex = treePosition[i];
-
-		// Calculate the dimensions of the children for this split
-		dimensions = dimensions / 2.0;
-
-		switch (childIndex)
+		switch (treePosition[i])
 		{
 		case 0:
-			// X remains the same
-			// Y Remains the same
-			// Z is changed
-			min.z = min.z + dimensions.z;
+			newMin = min + (dimensions * RepoVector3D64(0, 0, 1));
+			newMax = max - (dimensions * RepoVector3D64(1, 1, 0));
 			break;
 		case 1:
-			// X is changed
-			// Y remains the same
-			// Z is changed
-			min.x = min.x + dimensions.x;
-			min.z = min.z + dimensions.z;
+			newMin = min + (dimensions * RepoVector3D64(1, 0, 1));
+			newMax = max - (dimensions * RepoVector3D64(0, 1, 0));
 			break;
 		case 2:
-			// X is changed
-			// Y is changed
-			// Z is changed
-			min.x = min.x + dimensions.x;
-			min.y = min.y + dimensions.y;
-			min.z = min.z + dimensions.z;
+			newMin = min + (dimensions * RepoVector3D64(1, 1, 1));
+			newMax = max;
 			break;
 		case 3:
-			// X remains the same
-			// Y is changed
-			// Z is changed
-			min.y = min.y + dimensions.y;
-			min.z = min.z + dimensions.z;
+			newMin = min + (dimensions * RepoVector3D64(0, 1, 1));
+			newMax = max - (dimensions * RepoVector3D64(1, 0, 0));
 			break;
 		case 4:
-			// X remains the same
-			// Y remains the same
-			// Z remains the same
+			newMin = min;
+			newMax = max - (dimensions * RepoVector3D64(1, 1, 1));
 			break;
 		case 5:
-			// X is changed
-			// Y remains the same
-			// Z remains the same
-			min.x = min.x + dimensions.x;
+			newMin = min + (dimensions * RepoVector3D64(1, 0, 0));
+			newMax = max - (dimensions * RepoVector3D64(0, 1, 1));
 			break;
 		case 6:
-			// X is changed
-			// Y is changed
-			// Z remains the same
-			min.x = min.x + dimensions.x;
-			min.y = min.y + dimensions.y;
+			newMin = min + (dimensions * RepoVector3D64(1, 1, 0));
+			newMax = max - (dimensions * RepoVector3D64(0, 0, 1));
 			break;
 		case 7:
-			// X remains the same
-			// Y is changed
-			// Z remains the same
-			min.y = min.y + dimensions.y;
+			newMin = min + (dimensions * RepoVector3D64(0, 1, 0));
+			newMax = max - (dimensions * RepoVector3D64(1, 0, 1));
 			break;
+		default:
+			throw repo::lib::RepoException("Point Cloud getBoundsFromTreePosition: invalid tree position.");
 		}
-	}
 
-	auto max = min + dimensions;
+		min = newMin;
+		max = newMax;
+	}
 
 	return repo::lib::RepoBounds(min, max);
 }

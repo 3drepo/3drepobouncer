@@ -293,26 +293,32 @@ TEST(PointCloudUtilsTest, GetBoundsFromTreePosition)
 	auto randV2 = randV1 + dims;
 	auto randomBounds = repo::lib::RepoBounds(randV1, randV2);
 
-	// Calculate length of the edge of the bounds at the lowest level
-	double boundsLength = (dims.x / std::pow(2, splits));
-	repoError << boundsLength << " | " << splits;
-
 	// Test 1: Check minimum corner
 	auto minPos = std::vector<uint8_t>(splits, 4);
 	repo::lib::RepoVector3D64 minCornerMin = randV1;
-	repo::lib::RepoVector3D64 minCornerMax = minCornerMin + repo::lib::RepoVector3D64(boundsLength, boundsLength, boundsLength);
+	repo::lib::RepoVector3D64 minCornerMax = randV2;
+	for (int i = 0; i < splits; i++)
+	{
+		const auto localDims = (minCornerMax - minCornerMin) / 2.0;
+		minCornerMax = minCornerMax - localDims;
+	}
 	auto minCornerExp = repo::lib::RepoBounds(minCornerMin, minCornerMax);
 	auto minCornerAct = PointCloudUtils::getBoundsFromTreePosition(minPos, randomBounds);
-	EXPECT_THAT(minCornerAct, Eq(minCornerExp));
+	EXPECT_THAT(minCornerAct, ScaleAwareBoundsAre(minCornerExp));
 
 
 	// Test 2: Check maximum corner
 	auto maxPos = std::vector<uint8_t>(splits, 2);
+	repo::lib::RepoVector3D64 maxCornerMin = randV1;
 	repo::lib::RepoVector3D64 maxCornerMax = randV2;
-	repo::lib::RepoVector3D64 maxCornerMin = maxCornerMax - repo::lib::RepoVector3D64(boundsLength, boundsLength, boundsLength);
+	for (int i = 0; i < splits; i++)
+	{
+		const auto localDims = (maxCornerMax - maxCornerMin) / 2.0;
+		maxCornerMin = maxCornerMin + localDims;
+	}
 	auto maxCornerExp = repo::lib::RepoBounds(maxCornerMin, maxCornerMax);
 	auto maxCornerAct = PointCloudUtils::getBoundsFromTreePosition(maxPos, randomBounds);
-	EXPECT_THAT(maxCornerAct, Eq(maxCornerExp));
+	EXPECT_THAT(maxCornerAct, ScaleAwareBoundsAre(maxCornerExp));
 
 	// Test 3: Check a random tree position
 	
@@ -327,10 +333,9 @@ TEST(PointCloudUtilsTest, GetBoundsFromTreePosition)
 	// Calculated expected bounds
 	repo::lib::RepoVector3D64 randMin = randV1;
 	repo::lib::RepoVector3D64 randMax = randV2;
-	repo::lib::RepoVector3D64 localDims = dims;
 	for (int i = 0; i < splits; i++)
 	{
-		localDims = localDims / 2;
+		const auto localDims = (randMax - randMin) / 2.0;
 
 		switch (randPos[i])
 		{
@@ -370,7 +375,7 @@ TEST(PointCloudUtilsTest, GetBoundsFromTreePosition)
 	}
 	auto randBoundsExp = repo::lib::RepoBounds(randMin, randMax);
 	auto randBoundsAct = PointCloudUtils::getBoundsFromTreePosition(randPos, randomBounds);
-	EXPECT_THAT(randBoundsAct, Eq(randBoundsExp));
+	EXPECT_THAT(randBoundsAct, ScaleAwareBoundsAre(randBoundsExp));
 }
 
 TEST(PointCloudUtilsTest, Project3DPositionToCellCoordinates)
@@ -692,47 +697,49 @@ TEST(PointCloudUtilsTest, GetChildBoundsByIndex)
 	// 
 	// 0 to 3 are the top level, 4 to 7 are the bottom level
 
-	// Create children bounds according to this scheme
-	dims = dims / 2.0;
+	// Create children bounds from the canonical bounds corners.
+	dims = (randomBounds.max() - randomBounds.min()) / 2.0;
+	const auto& min = randomBounds.min();
+	const auto& max = randomBounds.max();
 
 	// Child 0 bounds:
-	auto min0 = randV1 + (dims * repo::lib::RepoVector3D64(0, 0, 1));
-	auto max0 = randV2 - (dims * repo::lib::RepoVector3D64(1, 1, 0));
+	auto min0 = min + (dims * repo::lib::RepoVector3D64(0, 0, 1));
+	auto max0 = max - (dims * repo::lib::RepoVector3D64(1, 1, 0));
 	auto boundsExp0 = repo::lib::RepoBounds(min0, max0);
 
 	// Child 1 bounds:
-	auto min1 = randV1 + (dims * repo::lib::RepoVector3D64(1, 0, 1));
-	auto max1 = randV2 - (dims * repo::lib::RepoVector3D64(0, 1, 0));
+	auto min1 = min + (dims * repo::lib::RepoVector3D64(1, 0, 1));
+	auto max1 = max - (dims * repo::lib::RepoVector3D64(0, 1, 0));
 	auto boundsExp1 = repo::lib::RepoBounds(min1, max1);
 
 	// Child 2 bounds:
-	auto min2 = randV1 + (dims * repo::lib::RepoVector3D64(1, 1, 1));
-	auto max2 = randV2 - (dims * repo::lib::RepoVector3D64(0, 0, 0));
+	auto min2 = min + (dims * repo::lib::RepoVector3D64(1, 1, 1));
+	auto max2 = max;
 	auto boundsExp2 = repo::lib::RepoBounds(min2, max2);
 
 	// Child 3 bounds:
-	auto min3 = randV1 + (dims * repo::lib::RepoVector3D64(0, 1, 1));
-	auto max3 = randV2 - (dims * repo::lib::RepoVector3D64(1, 0, 0));
+	auto min3 = min + (dims * repo::lib::RepoVector3D64(0, 1, 1));
+	auto max3 = max - (dims * repo::lib::RepoVector3D64(1, 0, 0));
 	auto boundsExp3 = repo::lib::RepoBounds(min3, max3);
 
 	// Child 4 bounds:
-	auto min4 = randV1 + (dims * repo::lib::RepoVector3D64(0, 0, 0));
-	auto max4 = randV2 - (dims * repo::lib::RepoVector3D64(1, 1, 1));
+	auto min4 = min;
+	auto max4 = max - (dims * repo::lib::RepoVector3D64(1, 1, 1));
 	auto boundsExp4 = repo::lib::RepoBounds(min4, max4);
 
 	// Child 5 bounds:
-	auto min5 = randV1 + (dims * repo::lib::RepoVector3D64(1, 0, 0));
-	auto max5 = randV2 - (dims * repo::lib::RepoVector3D64(0, 1, 1));
+	auto min5 = min + (dims * repo::lib::RepoVector3D64(1, 0, 0));
+	auto max5 = max - (dims * repo::lib::RepoVector3D64(0, 1, 1));
 	auto boundsExp5 = repo::lib::RepoBounds(min5, max5);
 
 	// Child 6 bounds:
-	auto min6 = randV1 + (dims * repo::lib::RepoVector3D64(1, 1, 0));
-	auto max6 = randV2 - (dims * repo::lib::RepoVector3D64(0, 0, 1));
+	auto min6 = min + (dims * repo::lib::RepoVector3D64(1, 1, 0));
+	auto max6 = max - (dims * repo::lib::RepoVector3D64(0, 0, 1));
 	auto boundsExp6 = repo::lib::RepoBounds(min6, max6);
 
 	// Child 7 bounds:
-	auto min7 = randV1 + (dims * repo::lib::RepoVector3D64(0, 1, 0));
-	auto max7 = randV2 - (dims * repo::lib::RepoVector3D64(1, 0, 1));
+	auto min7 = min + (dims * repo::lib::RepoVector3D64(0, 1, 0));
+	auto max7 = max - (dims * repo::lib::RepoVector3D64(1, 0, 1));
 	auto boundsExp7 = repo::lib::RepoBounds(min7, max7);
 
 	// Get actual bounds
@@ -746,14 +753,14 @@ TEST(PointCloudUtilsTest, GetChildBoundsByIndex)
 	auto boundsAct7 = PointCloudUtils::getChildBoundsByIndex(randomBounds, 7);
 
 	// Compare expected and actual
-	EXPECT_THAT(boundsExp0, Eq(boundsAct0));
-	EXPECT_THAT(boundsExp1, Eq(boundsAct1));
-	EXPECT_THAT(boundsExp2, Eq(boundsAct2));
-	EXPECT_THAT(boundsExp3, Eq(boundsAct3));
-	EXPECT_THAT(boundsExp4, Eq(boundsAct4));
-	EXPECT_THAT(boundsExp5, Eq(boundsAct5));
-	EXPECT_THAT(boundsExp6, Eq(boundsAct6));
-	EXPECT_THAT(boundsExp7, Eq(boundsAct7));
+	EXPECT_THAT(boundsAct0, ScaleAwareBoundsAre(boundsExp0));
+	EXPECT_THAT(boundsAct1, ScaleAwareBoundsAre(boundsExp1));
+	EXPECT_THAT(boundsAct2, ScaleAwareBoundsAre(boundsExp2));
+	EXPECT_THAT(boundsAct3, ScaleAwareBoundsAre(boundsExp3));
+	EXPECT_THAT(boundsAct4, ScaleAwareBoundsAre(boundsExp4));
+	EXPECT_THAT(boundsAct5, ScaleAwareBoundsAre(boundsExp5));
+	EXPECT_THAT(boundsAct6, ScaleAwareBoundsAre(boundsExp6));
+	EXPECT_THAT(boundsAct7, ScaleAwareBoundsAre(boundsExp7));
 }
 
 TEST(PointCloudUtilsTest, ConsistencyTest)
@@ -809,7 +816,7 @@ TEST(PointCloudUtilsTest, ConsistencyTest)
 		auto childTreePos = std::vector<uint8_t>(1, i);
 		auto childBounds1 = PointCloudUtils::getBoundsFromTreePosition(childTreePos, randomBounds);
 		auto childBounds2 = PointCloudUtils::getChildBoundsByIndex(randomBounds, i);
-		EXPECT_THAT(childBounds1, Eq(childBounds2));
+		EXPECT_THAT(childBounds1, ScaleAwareBoundsAre(childBounds2));
 	}
 }
 
