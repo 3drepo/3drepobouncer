@@ -17,7 +17,9 @@
 
 #include "repo_model_import_xyz.h"
 
+#include <charconv>
 #include <filesystem>
+#include <string_view>
 
 
 using namespace repo::manipulator::modelconvertor;
@@ -40,59 +42,87 @@ bool repo::manipulator::modelconvertor::XYZModelImport::getNextPoint(repo::core:
 {
 	if (!fileStream.is_open())
 		throw repo::lib::RepoException("XYZ file stream closed unexpectedly!");
-	if (fileStream.eof())
+
+	// This method is called once per point, so we want to avoid per-call heap
+	// allocations:
+	// The line buffer is a member whose capacity is reused.
+	// Tokens are string_views into that buffer.
+	// Testing the result of getline (instead of eof() beforehand) also avoids
+	// returning a bogus point when the file ends with a trailing newline.
+
+	if (!std::getline(fileStream, lineBuffer))
 		return false;
 
-	// Get the next line
-	std::string line;
-	std::getline(fileStream, line);
-
-	// Split the line by delimiter " "
-	std::stringstream ss(line);
-	std::string item;
-	std::vector<std::string> results;
-	char delim = ' ';
-	while (std::getline(ss, item, delim))
-	{
-		results.push_back(item);
-	}
+	// Files may have Windows (CRLF) line endings, in which case getline leaves
+	// a trailing '\r' that would corrupt the last token.
+	// To avoid that, we strip it here.
+	if (!lineBuffer.empty() && lineBuffer.back() == '\r')
+		lineBuffer.pop_back();
 
 	// Default the alpha channel of the point to 1.0f so that
 	// files that have no alpha column don't produce invisible
 	// point clouds
 	point.colour.a = 1.f;
 
-	// Sort values into point struct
-	for (int i = 0; i < results.size(); i++)
-	{
-		auto column = schema[i];
-		auto value = results[i];
+	const std::string_view line(lineBuffer);
+	size_t pos = 0;
+	size_t column = 0;
 
-		switch (column)
+	// Stop at the end of the line, or at the end of the schema, so that rows
+	// with more values than the schema describes cannot index out of bounds.
+	while (pos < line.size() && column < schema.size())
+	{
+		// Find the token bounds (delimiter is ' ') without copying
+		size_t end = line.find(' ', pos);
+		if (end == std::string_view::npos)
+			end = line.size();
+
+		const char* first = line.data() + pos;
+		const char* last = line.data() + end;
+		pos = end + 1;
+
+		// Skip empty tokens (e.g. repeated or trailing spaces). They do not
+		// consume a schema column.
+		if (first == last)
+			continue;
+
+		const auto type = schema[column++];
+
+		// Values of unknown columns are skipped
+		if (type == ColumnType::UNKNOWN)
+			continue;
+
+		// from_chars does not allocate, is locale independent, and does not throw
+		double value = 0;
+		const auto res = std::from_chars(first, last, value);
+		if (res.ec != std::errc())
+			throw repo::lib::RepoException("Failed to parse value in XYZ file: " + std::string(first, last));
+
+		// Colour values are stored as 0-255 in the file and 0-1 in the point
+		switch (type)
 		{
 		case ColumnType::PosX:
-			point.position.x = std::stod(value);
+			point.position.x = value;
 			break;
 		case ColumnType::PosY:
-			point.position.y = std::stod(value);
+			point.position.y = value;
 			break;
 		case ColumnType::PosZ:
-			point.position.z = std::stod(value);
+			point.position.z = value;
 			break;
 		case ColumnType::ColR:
-			point.colour.r = std::stof(value) / 255;
+			point.colour.r = static_cast<float>(value / 255);
 			break;
 		case ColumnType::ColG:
-			point.colour.g = std::stof(value) / 255;
+			point.colour.g = static_cast<float>(value / 255);
 			break;
 		case ColumnType::ColB:
-			point.colour.b = std::stof(value) / 255;
+			point.colour.b = static_cast<float>(value / 255);
 			break;
 		case ColumnType::ColA:
-			point.colour.a = std::stof(value) / 255;
+			point.colour.a = static_cast<float>(value / 255);
 			break;
-		case ColumnType::UNKNOWN:
-			// Results of an unknown scheme are skipped
+		default:
 			break;
 		}
 	}
@@ -136,6 +166,11 @@ void XYZModelImport::loadFile(std::string filePath)
 	// Get first line for identification of the categories
 	std::string line;
 	std::getline(fileStream, line);
+
+	// Files may have Windows (CRLF) line endings; strip the trailing '\r' so
+	// that the last column name is still recognised.
+	if (!line.empty() && line.back() == '\r')
+		line.pop_back();
 
 	// Remove "//" from the first line (if present)
 	std::size_t found = line.find("//");

@@ -56,6 +56,10 @@ namespace repo {
 			private:
 				std::ifstream fileStream;
 
+				// Reused by getNextPoint for every line, so that the line storage is
+				// allocated once and not once per point.
+				std::string lineBuffer;
+
 				enum ColumnType {PosX, PosY, PosZ, ColR, ColG, ColB, ColA, UNKNOWN};
 				std::vector<ColumnType> schema;
 			};
