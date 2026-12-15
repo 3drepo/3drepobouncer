@@ -103,9 +103,3 @@
 #define REPOERR_FILE_REF_MISSING 41
 //A revision node was specified but could not be found in the database.
 #define REPOERR_REVISION_NOT_FOUND 42
-// When the colum description of the XYZ importer could not be split. Likely due to a wrong delimiter.
-#define REPOERR_XYZ_WRONG_DELIMITER 43
-// When the XYZ importer found no colum description.
-#define REPOERR_XYZ_COLUMN_DESCRIPTION_MISSING 44
-// When the XYZ importer found a column description, but required columns are missing
-#define REPOERR_XYZ_REQUIRED_COLUMNS_MISSING 45
