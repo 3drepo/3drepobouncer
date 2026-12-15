@@ -366,16 +366,88 @@ std::vector<uint8_t> PointCloudUtils::project3DPositionToTreePosition(
 	repo::lib::RepoBounds bounds,
 	int splits)
 {
-	int x, y, z;
-	project3DPositionToCellCoordinates(
-		position,
-		bounds,
-		splits,
-		x, y, z);
+	// This mirrors the bisection performed by getBoundsFromTreePosition exactly
+	// (same order of floating point operations), so that the two methods remain
+	// consistent with each other even when floating point rounding error has
+	// accumulated over many splits. Using a separate, independently derived
+	// linear-scaling calculation here (as was done previously) can disagree with
+	// getBoundsFromTreePosition for points extremely close to a child boundary.
 
-	return getTreePositionFromCellCoordinates(
-		x, y, z,
-		splits);
+	auto min = bounds.min();
+	auto max = bounds.max();
+
+	auto treePosition = std::vector<uint8_t>();
+
+	for (int i = 0; i < splits; i++)
+	{
+		const auto dimensions = (max - min) / 2.0;
+
+		// A position exactly on the midpoint boundary is treated as belonging
+		// to the lower half of that axis (consistent with the tie-breaker
+		// behaviour used elsewhere in this class).
+		bool xLower = position.x <= min.x + dimensions.x;
+		bool yLower = position.y <= min.y + dimensions.y;
+		bool zLower = position.z <= min.z + dimensions.z;
+
+		uint8_t childIndex;
+		RepoVector3D64 newMin;
+		RepoVector3D64 newMax;
+
+		if (xLower && yLower && !zLower)
+		{
+			childIndex = 0;
+			newMin = min + (dimensions * RepoVector3D64(0, 0, 1));
+			newMax = max - (dimensions * RepoVector3D64(1, 1, 0));
+		}
+		else if (!xLower && yLower && !zLower)
+		{
+			childIndex = 1;
+			newMin = min + (dimensions * RepoVector3D64(1, 0, 1));
+			newMax = max - (dimensions * RepoVector3D64(0, 1, 0));
+		}
+		else if (!xLower && !yLower && !zLower)
+		{
+			childIndex = 2;
+			newMin = min + (dimensions * RepoVector3D64(1, 1, 1));
+			newMax = max;
+		}
+		else if (xLower && !yLower && !zLower)
+		{
+			childIndex = 3;
+			newMin = min + (dimensions * RepoVector3D64(0, 1, 1));
+			newMax = max - (dimensions * RepoVector3D64(1, 0, 0));
+		}
+		else if (xLower && yLower && zLower)
+		{
+			childIndex = 4;
+			newMin = min;
+			newMax = max - (dimensions * RepoVector3D64(1, 1, 1));
+		}
+		else if (!xLower && yLower && zLower)
+		{
+			childIndex = 5;
+			newMin = min + (dimensions * RepoVector3D64(1, 0, 0));
+			newMax = max - (dimensions * RepoVector3D64(0, 1, 1));
+		}
+		else if (!xLower && !yLower && zLower)
+		{
+			childIndex = 6;
+			newMin = min + (dimensions * RepoVector3D64(1, 1, 0));
+			newMax = max - (dimensions * RepoVector3D64(0, 0, 1));
+		}
+		else
+		{
+			childIndex = 7;
+			newMin = min + (dimensions * RepoVector3D64(0, 1, 0));
+			newMax = max - (dimensions * RepoVector3D64(1, 0, 1));
+		}
+
+		treePosition.push_back(childIndex);
+		min = newMin;
+		max = newMax;
+	}
+
+	return treePosition;
 }
 
 repo::lib::RepoBounds PointCloudUtils::getChildBoundsByIndex(
