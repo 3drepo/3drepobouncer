@@ -47,8 +47,21 @@ TEST(PointCloudImportAbstract, MainTest)
 	// "Import" the model
 	uint8_t errMsg;
 	auto handler = getHandler();
-	mockImporter->importModel("", "", handler, errMsg);
+	auto scene = mockImporter->importModel("", "", handler, errMsg);
+	
+	// Check scene
+	EXPECT_THAT(scene, Ne(nullptr));
 	EXPECT_THAT(errMsg, Eq(0));
+	EXPECT_THAT(scene->getSceneGeometryType(), Eq(repo::core::model::RepoScene::SceneGeometryType::POINTCLOUD));
+
+	// Check that the bounding box set in the scene is cubic
+	auto cloudBounds = scene->getSceneBoundingBox();
+	auto cloudDims = cloudBounds.size();
+	double cloudMaxDim = std::max(cloudDims.x, std::max(cloudDims.y, cloudDims.z));
+	double tolerance = cloudMaxDim * 1e-6; // scale-aware tolerance for floating point error
+	EXPECT_THAT(cloudDims.x, DoubleNear(cloudMaxDim, tolerance));
+	EXPECT_THAT(cloudDims.y, DoubleNear(cloudMaxDim, tolerance));
+	EXPECT_THAT(cloudDims.z, DoubleNear(cloudMaxDim, tolerance));
 
 	// Compare the point clouds as it was imported with the test
 	// data the mock importer created.
