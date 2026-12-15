@@ -620,13 +620,11 @@ void repo::test::utils::point::TestPCImport::resetReader()
 	readPos = 0;
 }
 
-uint8_t repo::test::utils::point::TestPCImport::loadFile(std::string filePath)
+void repo::test::utils::point::TestPCImport::loadFile(std::string filePath)
 {
 	// This only returns an error if there is no data
 	if (points.size() == 0)
-		return REPOERR_MODEL_FILE_READ;
-
-	return 0;
+		throw repo::lib::RepoException("There are no points.");
 }
 
 void repo::test::utils::point::TestPCExport::addTreeNodeInternal(

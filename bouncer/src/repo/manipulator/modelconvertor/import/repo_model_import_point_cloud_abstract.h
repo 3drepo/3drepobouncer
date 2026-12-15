@@ -73,7 +73,7 @@ namespace repo {
 				// To be implemented by the children
 				virtual bool getNextPoint(repo::core::model::PointData& point) = 0;
 				virtual void resetReader() = 0;
-				virtual uint8_t loadFile(std::string filePath) = 0;
+				virtual void loadFile(std::string filePath) = 0;
 
 			private:
 

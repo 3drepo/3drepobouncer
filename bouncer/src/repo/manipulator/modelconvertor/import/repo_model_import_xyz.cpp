@@ -110,7 +110,7 @@ void XYZModelImport::resetReader()
 	fileStream.ignore(std::numeric_limits<std::streamsize>::max(), fileStream.widen('\n'));
 }
 
-uint8_t XYZModelImport::loadFile(std::string filePath)
+void XYZModelImport::loadFile(std::string filePath)
 {
 	repoInfo << "IMPORT [" << filePath << "]";
 
@@ -118,8 +118,8 @@ uint8_t XYZModelImport::loadFile(std::string filePath)
 	std::ifstream fs(std::filesystem::u8path(filePath));
 	if (!fs.is_open() || !fs.good())
 	{
-		repoError << "Failed to find file";
-		return REPOERR_MODEL_FILE_READ;
+		std::string err = "Failed to find file: " + filePath;
+		throw repo::lib::RepoException(err);
 	}
 
 	repoInfo << "=== IMPORTING MODEL WITH XYZ IMPORTER ===";
@@ -129,8 +129,8 @@ uint8_t XYZModelImport::loadFile(std::string filePath)
 	}
 	catch (std::exception ex)
 	{
-		repoError << "Error creating file stream: " << ex.what();
-		return REPOERR_MODEL_FILE_READ;
+		std::string err = "Error creating file stream: " + std::string(ex.what());
+		throw repo::lib::RepoException(err);
 	}
 
 	// Get first line for identification of the categories
@@ -199,24 +199,18 @@ uint8_t XYZModelImport::loadFile(std::string filePath)
 
 	if (schema.size() == 1)
 	{
-		repoError << "Failed to split column description. Wrong delimiter?";
-		return REPOERR_XYZ_WRONG_DELIMITER;
+		throw repo::lib::RepoException("Failed to split column description. Wrong delimiter?");
 	}
 	else if (mask == 0)
 	{
-		repoError << "Could not read point cloud schema. Column descriptions missing?";
-		return REPOERR_XYZ_COLUMN_DESCRIPTION_MISSING;
+		throw repo::lib::RepoException("Could not read point cloud schema. Column descriptions missing?");
 	}
 	// We allow position only (value 7) or position with RGB colour (value 63).
 	// Anything under, above, or in between would mean incomplete information
 	else if (mask != 63 && mask != 7)
 	{
-		repoError << "Required Columns missing. Incomplete position or column information";
-		return REPOERR_XYZ_REQUIRED_COLUMNS_MISSING;
+		throw repo::lib::RepoException("Required Columns missing. Incomplete position or column information");
 	}
-
-
-	return 0;
 }
 
 repo::core::model::RepoScene* XYZModelImport::importModel(std::string filePath, std::string fileName, std::shared_ptr<repo::core::handler::AbstractDatabaseHandler> handler, uint8_t& errMsg)

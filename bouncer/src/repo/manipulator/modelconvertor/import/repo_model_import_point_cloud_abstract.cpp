@@ -190,10 +190,7 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	uint8_t& errMsg)
 {
 	// Load file
-	errMsg = loadFile(filePath);
-
-	if (errMsg != 0)
-		return nullptr;
+	loadFile(filePath);
 
 	// First pass to determine the bounding box
 	repoInfo << "POINT CLOUD IMPORT CHUNKING PASS 1 OF 3: DETERMINING BOUNDS";
@@ -368,10 +365,14 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	scene->setSceneGeometryType(repo::core::model::RepoScene::SceneGeometryType::POINTCLOUD);
 
 	scene->setWorldOffset(worldOffset);
+
+	// Note: these are the cubic bounds, not the ones actually covering the geometry
 	scene->setSceneBounds(bounds);
 
 	scene->loadRootNode(handler.get());
-	
+
+	errMsg = REPOERR_OK;
+
 	return scene;
 }
 

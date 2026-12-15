@@ -65,9 +65,9 @@ public:
 		resetReader();
 	}
 
-	uint8_t loadFilePublic(std::string filePath)
+	void loadFilePublic(std::string filePath)
 	{
-		return loadFile(filePath);
+		loadFile(filePath);
 	}
 };
 
@@ -123,10 +123,8 @@ TEST(PointCloudImportXYZ, NoFile)
 	ModelImportConfig config = ModelImportConfig();
 	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
 
-	// Load file
-	auto err = mockImporter->loadFilePublic(getDataPath("thisFileDoesNotExist.xyz"));
-
-	EXPECT_THAT(err, Eq(REPOERR_MODEL_FILE_READ));
+	// Load file that does not exist
+	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath("thisFileDoesNotExist.xyz")), repo::lib::RepoException);
 }
 
 TEST(PointCloudImportXYZ, PositionAndColourRGBA)
@@ -238,10 +236,8 @@ TEST(PointCloudImportXYZ, NoColumnDescriptors)
 	ModelImportConfig config = ModelImportConfig();
 	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
 
-	// Load file
-	auto err = mockImporter->loadFilePublic(getDataPath(FILE_NOCOLUMNDESC));
-
-	EXPECT_THAT(err, Eq(REPOERR_XYZ_COLUMN_DESCRIPTION_MISSING));
+	// Load file with missing column descriptors
+	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath(FILE_NOCOLUMNDESC)), repo::lib::RepoException);
 }
 
 TEST(PointCloudImportXYZ, MissingColumns)
@@ -251,12 +247,10 @@ TEST(PointCloudImportXYZ, MissingColumns)
 	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
 
 	// Load file (incomplete position)
-	auto err = mockImporter->loadFilePublic(getDataPath(FILE_POS_INCOMPLETE));
-	EXPECT_THAT(err, Eq(REPOERR_XYZ_REQUIRED_COLUMNS_MISSING));
+	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath(FILE_POS_INCOMPLETE)), repo::lib::RepoException);
 
 	// Load file (incomplete colour)
-	err = mockImporter->loadFilePublic(getDataPath(FILE_POS_RGB_INCOMPLETE));
-	EXPECT_THAT(err, Eq(REPOERR_XYZ_REQUIRED_COLUMNS_MISSING));
+	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath(FILE_POS_RGB_INCOMPLETE)), repo::lib::RepoException);
 }
 
 TEST(PointCloudImportXYZ, ColumnsUnordered)
@@ -307,7 +301,5 @@ TEST(PointCloudImportXYZ, WrongDelimiter)
 	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
 
 	// Load file
-	auto err = mockImporter->loadFilePublic(getDataPath(FILE_WRONGDELIMITER));
-
-	EXPECT_THAT(err, Eq(REPOERR_XYZ_WRONG_DELIMITER));
+	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath(FILE_WRONGDELIMITER)), repo::lib::RepoException);
 }

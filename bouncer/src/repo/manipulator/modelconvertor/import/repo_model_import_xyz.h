@@ -51,7 +51,7 @@ namespace repo {
 
 				bool getNextPoint(repo::core::model::PointData& point);
 				void resetReader();
-				uint8_t loadFile(std::string filePath);
+				void loadFile(std::string filePath);
 
 			private:
 				std::ifstream fileStream;
