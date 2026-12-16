@@ -798,63 +798,7 @@ std::vector<RepoNode*> RepoScene::getParentNodesFiltered(
 
 repo::lib::RepoBounds RepoScene::getSceneBoundingBox() const
 {
-	// For point clouds, we use the stored value instead of calculating a new one
-	if (geometryType == SceneGeometryType::POINTCLOUD)
-	{
-		return sceneBounds;
-	}
-
-
-	repo::lib::RepoBounds bbox;
-	GraphType gType = stashGraph.rootNode ? GraphType::OPTIMIZED : GraphType::DEFAULT;
-
-	std::vector<float> identity = {
-		1, 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, 1, 0,
-		0, 0, 0, 1,
-	};
-
-	getSceneBoundingBoxInternal(gType, gType == GraphType::OPTIMIZED ? stashGraph.rootNode : graph.rootNode, identity, bbox);
-	return bbox;
-}
-
-void RepoScene::getSceneBoundingBoxInternal(
-	const GraphType& gType,
-	const RepoNode* node,
-	const repo::lib::RepoMatrix& mat,
-	repo::lib::RepoBounds& bbox) const
-{
-	if (!node) {
-		throw repo::lib::RepoSceneProcessingException("Cannot calculate bounding box of a null node");
-	}
-	switch (node->getTypeAsEnum())
-	{
-	case NodeType::TRANSFORMATION:
-		{
-			const TransformationNode* trans = dynamic_cast<const TransformationNode*>(node);
-			auto matTransformed = mat * trans->getTransMatrix();
-
-			for (const auto& child : getChildrenAsNodes(gType, trans->getSharedID()))
-			{
-				getSceneBoundingBoxInternal(gType, child, matTransformed, bbox);
-			}
-			break;
-		}
-	case NodeType::MESH:
-		{
-			const MeshNode* mesh = dynamic_cast<const MeshNode*>(node);
-			auto newmBBox = mesh->getBoundingBox();
-			MeshNode::transformBoundingBox(newmBBox, mat);
-			bbox.encapsulate(newmBBox);
-			break;
-		}
-	case NodeType::POINT:
-		{
-			repoWarning << "Point Node found in scene bounding box lookup meant for non Point Cloud geometry types.";
-			break;
-		}
-	}
+	return sceneBounds;
 }
 
 std::set<repo::lib::RepoUUID> RepoScene::getAllSharedIDs(

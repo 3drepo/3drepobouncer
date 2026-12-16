@@ -1086,7 +1086,7 @@ TEST(ODAModelImport, DefaultViewVisibility)
 	EXPECT_THAT(utils.findNodesByMetadata("Category", "Stairs"), Not(IsEmpty()));
 
 	// Cropping and sectioning should also be ignored
-	auto bounds = scene->getSceneBoundingBox();
+	auto bounds = utils.getSceneBoundingBox();
 	EXPECT_THAT(bounds.size().x, Gt(197091));
 	EXPECT_THAT(bounds.size().y, Gt(100899));
 	EXPECT_THAT(bounds.size().z, Gt(106445));
@@ -1148,7 +1148,7 @@ TEST(ODAModelImport, NamedView)
 	EXPECT_THAT(doorMeshes.size(), Eq(1));
 
 	// The named view has a sectioning box applied
-	auto bounds = scene->getSceneBoundingBox();
+	auto bounds = utils.getSceneBoundingBox();
 	EXPECT_THAT(bounds.size().x, Lt(126729));
 	EXPECT_THAT(bounds.size().y, Lt(52193));
 	EXPECT_THAT(bounds.size().z, Lt(63451));

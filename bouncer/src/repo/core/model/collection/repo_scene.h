@@ -782,19 +782,6 @@ namespace repo {
 				*/
 				void commitSceneChanges(repo::core::handler::AbstractDatabaseHandler *handler);
 
-				/**
-				* Recursive function to find the scene's bounding box
-				* @param gtype type of graph to navigate
-				* @param node current node
-				* @param mat transformation matrix
-				* @param bbox boudning box (to return/update)
-				*/
-				void getSceneBoundingBoxInternal(
-					const GraphType            &gType,
-					const RepoNode             *node,
-					const repo::lib::RepoMatrix   &mat,
-					repo::lib::RepoBounds&bbox) const;
-
 				ModelRevisionNode getRevisionNode(
 					repo::core::handler::AbstractDatabaseHandler *handler);
 

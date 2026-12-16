@@ -1167,18 +1167,13 @@ TEST(RepoSceneTest, getSceneBoundingBox)
 {
 	auto handler = getHandler();
 
-	// For mesh scenes, this recalculates the bounding box based on the scene contents.
-	// This method currently requires the scene to be fully loaded into memory.
+	// The mesh importers are currently not setting this member variable.
 	{
 		RepoScene scene;
 		EXPECT_THROW(scene.getSceneBoundingBox(), repo::lib::RepoException);
 
-		scene.setRevision(REPO_GTEST_DBNAME1, REPO_GTEST_DBNAME1_PROJ, REPO_GTEST_DBNAME1_REVISION);
-		EXPECT_THROW(scene.getSceneBoundingBox(), repo::lib::RepoException);
-
-		scene.loadScene(handler.get());
 		auto bb = scene.getSceneBoundingBox();
-		EXPECT_THAT(bb, Eq(getGoldenDataForBBoxTest()));
+		EXPECT_THAT(bb, Eq(repo::lib::RepoBounds()));
 	}
 
 	// For point cloud scenes, the scene bounding box is set during import and the scene
