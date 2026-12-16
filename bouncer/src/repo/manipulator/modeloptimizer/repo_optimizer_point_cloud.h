@@ -45,7 +45,7 @@ namespace repo {
 					//  Used for unit tests
 				}
 
-				OctreeNode(int splits, std::vector<uint8_t> treePosition, repo::lib::RepoBounds bounds);
+				OctreeNode(std::vector<uint8_t> treePosition, repo::lib::RepoBounds bounds);
 
 				void insert(std::vector<uint8_t> treePosition, const repo::core::model::PointData& point);
 

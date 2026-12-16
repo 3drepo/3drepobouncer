@@ -80,6 +80,11 @@ void PointCloudOptimizer::processScene(
 	auto chunkQueue = std::queue<std::unique_ptr<repo::core::model::StreamingPointNode>>();
 	for (auto bson : (*cursor)) {
 		auto node = std::make_unique<repo::core::model::StreamingPointNode>(bson);
+
+		// This check is for (future) cases where a previous import is processed again and might have a different chunk depth.
+		if (node->getTreePosition().size() > REPO_PC_CHUNKING_DEPTH)
+			throw repo::lib::RepoException("Point cloud chunk has a tree position deeper than the optimiser supports. The import and optimiser chunking depths do not match.");
+
 		chunkQueue.push(std::move(node));
 	}
 
@@ -87,6 +92,8 @@ void PointCloudOptimizer::processScene(
 		throw repo::lib::RepoException("No chunks retrieved for this point cloud. Import aborted.");
 
 	// Before processing, setup the final octree structure
+	// Note: When reprocessing a scene that was not imported in this thread, the chunking depth needs to be
+	// at least at the level of the deepest chunk. Failing to do this will cause the processing to fail.
 	auto octree = Octree(REPO_PC_CHUNKING_DEPTH, cloudBounds, {});
 
 	// Temporary file holding the points of the processed chunk roots until the final pass.
@@ -100,38 +107,61 @@ void PointCloudOptimizer::processScene(
 	std::mutex queueMutex{};
 	std::mutex treeMutex{};
 
+	// Error handling. The first exception thrown by any worker is stored here and
+	// rethrown on the calling thread once all workers have finished. An exception
+	// escaping a thread function would otherwise call std::terminate.
+	std::mutex errorMutex{};
+	std::exception_ptr firstError = nullptr;
+	std::atomic<bool> failed{ false };
+
 	auto chunkProcessingThread = [&]
 	{
-		while (true)
+		try
 		{
-			// Lock queue, check for chunks, and retrieve one if available
-			std::unique_ptr<repo::core::model::StreamingPointNode> chunk;
+			// Stop picking up new chunks once any worker has failed
+			while (!failed.load())
 			{
-				std::scoped_lock queueLock{ queueMutex };
-
-				// If we are out of chunks, unlock and terminate
-				if (chunkQueue.empty())
+				// Lock queue, check for chunks, and retrieve one if available
+				std::unique_ptr<repo::core::model::StreamingPointNode> chunk;
 				{
-					break;
+					std::scoped_lock queueLock{ queueMutex };
+
+					// If we are out of chunks, unlock and terminate
+					if (chunkQueue.empty())
+					{
+						break;
+					}
+
+					// Else, we get a chunk
+					chunk = std::move(chunkQueue.front());
+					chunkQueue.pop();
 				}
 
-				// Else, we get a chunk
-				chunk = std::move(chunkQueue.front());
-				chunkQueue.pop();
+				// Process chunk
+				auto processedNode = processChunk(database, collection, chunk.get());
+
+				// Offload the retained points so they don't stay in memory until the final pass
+				chunkRootStore.offload(processedNode.get());
+
+				// After processing, lock overall tree and insert the processed node
+				{
+					std::scoped_lock treeLock{ treeMutex };
+					auto nodePos = chunk->getTreePosition();
+					octree.addNode(std::move(processedNode), nodePos);
+				}
 			}
-
-			// Process chunk
-			auto processedNode = processChunk(database, collection, chunk.get());
-
-			// Offload the retained points so they don't stay in memory until the final pass
-			chunkRootStore.offload(processedNode.get());
-
-			// After processing, lock overall tree and insert the processed node
+		}
+		catch (...)
+		{
+			// Keep only the first error, and signal the other workers to stop
 			{
-				std::scoped_lock treeLock{ treeMutex };
-				auto nodePos = chunk->getTreePosition();
-				octree.addNode(std::move(processedNode), nodePos);
+				std::scoped_lock errorLock{ errorMutex };
+				if (!firstError)
+				{
+					firstError = std::current_exception();
+				}
 			}
+			failed.store(true);
 		}
 	};
 
@@ -144,6 +174,13 @@ void PointCloudOptimizer::processScene(
 	// Wait for all threads to complete
 	for (auto& t : threads)
 		t.join();
+
+	// Surface any worker failure on the calling thread, before merging
+	if (firstError)
+	{
+		repoError << "Point cloud optimisation failed while processing chunks.";
+		std::rethrow_exception(firstError);
+	}
 
 	repoInfo << "Finished processing all chunks. Merging trees.";
 
@@ -213,7 +250,7 @@ std::unique_ptr<OctreeNode> PointCloudOptimizer::processChunk(
 	return octree.moveRoot();
 }
 
-OctreeNode::OctreeNode(int splits, std::vector<uint8_t> treePosition, repo::lib::RepoBounds bounds)
+OctreeNode::OctreeNode(std::vector<uint8_t> treePosition, repo::lib::RepoBounds bounds)
 {
 	// Update the tree position
 	nodeTreePosition = treePosition;
@@ -240,7 +277,7 @@ void OctreeNode::insert(std::vector<uint8_t> treePosition, const repo::core::mod
 			auto childPosition = nodeTreePosition;
 			childPosition.push_back(next);
 			auto childBounds = pointcloud::PointCloudUtils::getChildBoundsByIndex(nodeBounds, next);
-			children[next] = std::make_unique<OctreeNode>(0, childPosition, childBounds);
+			children[next] = std::make_unique<OctreeNode>(childPosition, childBounds);
 		}
 
 		children[next]->insert(treePosition, point);
@@ -264,7 +301,7 @@ void OctreeNode::addNode(std::vector<uint8_t> treePosition, std::unique_ptr<Octr
 			auto childPosition = nodeTreePosition;
 			childPosition.push_back(next);
 			auto childBounds = pointcloud::PointCloudUtils::getChildBoundsByIndex(nodeBounds, next);
-			children[next] = std::make_unique<OctreeNode>(0, childPosition, childBounds);
+			children[next] = std::make_unique<OctreeNode>(childPosition, childBounds);
 		}
 
 		children[next]->addNode(treePosition, std::move(node));
@@ -290,7 +327,7 @@ OctreeNode* OctreeNode::getNode(std::vector<uint8_t> treePosition)
 
 Octree::Octree(int splits, repo::lib::RepoBounds bounds, std::vector<uint8_t> rootPos)
 {
-	root = std::make_unique<OctreeNode>(splits, std::vector<uint8_t>(), bounds);
+	root = std::make_unique<OctreeNode>(std::vector<uint8_t>(), bounds);
 	treeBounds = bounds;
 	treeSplits = splits;
 	rootPosition = rootPos;
