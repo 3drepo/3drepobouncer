@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <atomic>
 #include <mutex>
+#include <repo/lib/point_cloud/repo_temporary_point_store.h>
 
 namespace repo {
 	namespace manipulator {
@@ -74,56 +75,13 @@ namespace repo {
 				uint64_t offloadCount = 0;
 			};
 
-			// Temporary file that is removed by the OS once its last handle is closed,
-			// including when the process crashes or is killed.
-			// Linux: the file is unlinked straight after creation.
-			// Windows: the file is opened with FILE_FLAG_DELETE_ON_CLOSE.
-			// Reads and writes use explicit offsets, so concurrent access is safe.
-			class SelfDeletingTempFile
-			{
-			public:
-				SelfDeletingTempFile(const std::filesystem::path& path);
-				~SelfDeletingTempFile();
+			using repo::lib::pointcloud::TemporaryPointStore;
 
-				SelfDeletingTempFile(const SelfDeletingTempFile&) = delete;
-				SelfDeletingTempFile& operator=(const SelfDeletingTempFile&) = delete;
+			// Writes the node's points to the store and releases them from memory
+			void offloadNodePoints(TemporaryPointStore& store, OctreeNode* node);
 
-				void writeAt(uint64_t offset, const void* data, uint64_t size);
-				void readAt(uint64_t offset, void* data, uint64_t size);
-
-			private:
-				std::filesystem::path path;
-#ifdef _WIN32
-				void* handle; // HANDLE
-#else
-				int fd;
-#endif
-			};
-
-			// Single temporary file used to offload the point data of OctreeNodes
-			// and load it back on demand. Thread-safe.
-			class TemporaryPointStore
-			{
-			public:
-				TemporaryPointStore(const std::filesystem::path& path);
-
-				// Writes the node's points to the file and releases them from memory
-				void offload(OctreeNode* node);
-
-				// Restores the node's points from the file, if they were offloaded
-				void load(OctreeNode* node);
-
-			private:
-				// Plain on-disk representation of a PointData
-				struct PackedPoint
-				{
-					double x, y, z;
-					float r, g, b, a;
-				};
-
-				SelfDeletingTempFile file;
-				std::atomic<uint64_t> writePosition{ 0 };
-			};
+			// Restores the node's points from the store, if they were offloaded
+			void loadNodePoints(TemporaryPointStore& store, OctreeNode* node);
 
 			class Octree
 			{

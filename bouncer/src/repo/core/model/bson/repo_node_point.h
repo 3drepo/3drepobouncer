@@ -20,6 +20,8 @@
 #include "repo/repo_bouncer_global.h"
 #include "repo/lib/datastructure/repo_structs.h"
 #include "repo/lib/datastructure/repo_bounds.h"
+#include "repo/lib/point_cloud/repo_temporary_point_store.h"
+#include <memory>
 
 namespace repo {
 	namespace core {
@@ -81,7 +83,11 @@ namespace repo {
 #define REPO_NODE_POINT_LABEL_COLOURS			"colour_attribute"	//!< colour attribute
 // #define REPO_NODE_POINT_LABEL_ATTRIBUTES		"attributes"		//!< attributes
 
-			class REPO_API_EXPORT PointNode : public RepoNode
+			// Maximum number of points a PointNode keeps in memory when it has a TemporaryPointStore;
+			// once reached, the batch is offloaded to the store.
+			#define REPO_PC_NODE_MAX_RESIDENT_POINTS 100000
+
+						class REPO_API_EXPORT PointNode : public RepoNode
 			{
 			public:
 				// Default constructor
@@ -105,6 +111,13 @@ namespace repo {
 				std::vector<repo::lib::RepoVector3D> points;
 				std::vector<repo::lib::repo_color4d_t> colourAttributes;
 				// std::vector<std::vector<float>> attributes;
+
+				// Batches of points offloaded to the store; reloaded on serialisation
+				std::shared_ptr<repo::lib::pointcloud::TemporaryPointStore> store;
+				std::vector<repo::lib::pointcloud::PointRegion> offloadedRegions;
+				std::uint32_t offloadedCount = 0;
+
+				void offloadResidentPoints();
 
 			public:
 				virtual std::string getType() const
@@ -165,6 +178,13 @@ namespace repo {
 
 				void addPoint(const PointData& point);
 
+				// Sets the store used to offload points beyond REPO_PC_NODE_MAX_RESIDENT_POINTS.
+				// Must be set before points are added.
+				void setTemporaryPointStore(std::shared_ptr<repo::lib::pointcloud::TemporaryPointStore> store)
+				{
+					this->store = store;
+				}
+
 				// Retrieve a vector of points from the object
 				const std::vector<repo::lib::RepoVector3D>& getPoints() const
 				{
@@ -178,7 +198,7 @@ namespace repo {
 
 				std::uint32_t getNumPoints() const
 				{
-					return points.size();
+					return points.size() + offloadedCount;
 				}
 
 				const std::vector<repo::lib::repo_color4d_t>& getColourAttributes() const

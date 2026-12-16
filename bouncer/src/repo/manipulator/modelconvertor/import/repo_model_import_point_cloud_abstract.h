@@ -21,6 +21,7 @@
 #include "repo/core/model/bson/repo_node_point.h"
 #include "repo/manipulator/modelutility/repo_scene_builder.h"
 #include "repo/lib/point_cloud/repo_point_cloud_utils.h"
+#include "repo/lib/point_cloud/repo_temporary_point_store.h"
 #include <cstdint>
 #include <algorithm>
 
@@ -90,6 +91,9 @@ namespace repo {
 				std::vector<int> nodeIndices;
 
 				int64_t chunkLimit = 0;
+
+				// Holds point batches of nodes that are still being filled
+				std::shared_ptr<repo::lib::pointcloud::TemporaryPointStore> pointStore;
 
 				void createNode(
 					repo::lib::RepoBounds bounds,

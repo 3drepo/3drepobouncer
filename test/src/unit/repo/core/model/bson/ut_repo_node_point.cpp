@@ -20,6 +20,9 @@
 #include <gtest/gtest-matchers.h>
 
 #include <repo/core/model/bson/repo_node_point.h>
+#include <repo/lib/point_cloud/repo_temporary_point_store.h>
+#include <filesystem>
+#include <thread>
 #include <repo/core/model/bson/repo_bson_builder.h>
 #include <repo/core//model/bson/repo_bson_factory.h>
 
@@ -145,6 +148,147 @@ TEST(PointNodeTest, Serialise)
 
 	node.setTreePosition(makeTreePosition(3));
 	EXPECT_THAT(((RepoBSON)node).getByteArray(REPO_NODE_POINT_LABEL_TREE_POSITION), ElementsAreArray(node.getTreePosition()));
+}
+
+static std::shared_ptr<repo::lib::pointcloud::TemporaryPointStore> makeTestStore()
+{
+	return std::make_shared<repo::lib::pointcloud::TemporaryPointStore>(
+		std::filesystem::temp_directory_path() /
+		(repo::lib::RepoUUID::createUUID().toString() + "_ut_pointStore.bin"));
+}
+
+TEST(TemporaryPointStoreTest, WriteReadRoundTrip)
+{
+	auto store = makeTestStore();
+
+	std::vector<repo::lib::pointcloud::PackedPoint> a, b;
+	for (int i = 0; i < 1000; i++)
+		a.push_back({ (double)i, i * 2.0, i * 3.0, 0.1f, 0.2f, 0.3f, 1.0f });
+	for (int i = 0; i < 10; i++)
+		b.push_back({ -(double)i, 0.5, 1e9 + i, 1.0f, 0.0f, 0.5f, 0.25f });
+
+	auto regionA = store->write(a);
+	auto regionB = store->write(b);
+	auto empty = store->write({});
+
+	EXPECT_THAT(regionA.count, Eq(1000u));
+	EXPECT_THAT(regionB.count, Eq(10u));
+	EXPECT_THAT(empty.count, Eq(0u));
+
+	// Regions must not overlap, and can be read back in any order
+	EXPECT_THAT(regionB.offset, Ge(regionA.offset + regionA.count * sizeof(repo::lib::pointcloud::PackedPoint)));
+
+	auto readB = store->read(regionB);
+	auto readA = store->read(regionA);
+	EXPECT_THAT(store->read(empty).size(), Eq(0u));
+
+	ASSERT_THAT(readA.size(), Eq(a.size()));
+	ASSERT_THAT(readB.size(), Eq(b.size()));
+	EXPECT_EQ(0, memcmp(a.data(), readA.data(), a.size() * sizeof(repo::lib::pointcloud::PackedPoint)));
+	EXPECT_EQ(0, memcmp(b.data(), readB.data(), b.size() * sizeof(repo::lib::pointcloud::PackedPoint)));
+}
+
+TEST(TemporaryPointStoreTest, ConcurrentWrites)
+{
+	auto store = makeTestStore();
+
+	const int numThreads = 8;
+	std::vector<repo::lib::pointcloud::PointRegion> regions(numThreads);
+	{
+		std::vector<std::jthread> threads;
+		for (int t = 0; t < numThreads; t++)
+		{
+			threads.emplace_back([&, t]
+			{
+				std::vector<repo::lib::pointcloud::PackedPoint> points;
+				for (int i = 0; i < 5000; i++)
+					points.push_back({ (double)t, (double)i, 0, 0, 0, 0, 1 });
+				regions[t] = store->write(points);
+			});
+		}
+	}
+
+	for (int t = 0; t < numThreads; t++)
+	{
+		auto points = store->read(regions[t]);
+		ASSERT_THAT(points.size(), Eq(5000u));
+		for (int i = 0; i < 5000; i++)
+		{
+			ASSERT_THAT(points[i].x, Eq((double)t));
+			ASSERT_THAT(points[i].y, Eq((double)i));
+		}
+	}
+}
+
+static PointNode makeOffloadTestNode(
+	std::shared_ptr<repo::lib::pointcloud::TemporaryPointStore> store,
+	int numPoints)
+{
+	PointNode node;
+	if (store)
+		node.setTemporaryPointStore(store);
+	for (int i = 0; i < numPoints; i++)
+	{
+		// Integer valued so the values are exact in single precision
+		node.addPoint(PointData(
+			repo::lib::RepoVector3D64(i, i % 100, i % 7),
+			repo::lib::repo_color4d_t((i % 256) / 255.0f, 0.5f, 0.25f, 1.0f)));
+	}
+	return node;
+}
+
+TEST(PointNodeTest, OffloadBelowLimitStaysResident)
+{
+	auto node = makeOffloadTestNode(makeTestStore(), REPO_PC_NODE_MAX_RESIDENT_POINTS - 1);
+	EXPECT_THAT(node.getNumPoints(), Eq(REPO_PC_NODE_MAX_RESIDENT_POINTS - 1));
+	EXPECT_THAT(node.getPoints().size(), Eq(REPO_PC_NODE_MAX_RESIDENT_POINTS - 1));
+}
+
+TEST(PointNodeTest, OffloadKeepsResidentPointsBounded)
+{
+	int total = REPO_PC_NODE_MAX_RESIDENT_POINTS * 2 + 123;
+	auto node = makeOffloadTestNode(makeTestStore(), total);
+
+	EXPECT_THAT(node.getNumPoints(), Eq(total));
+	EXPECT_THAT(node.getPoints().size(), Lt(REPO_PC_NODE_MAX_RESIDENT_POINTS));
+	EXPECT_THAT(node.getColourAttributes().size(), Lt(REPO_PC_NODE_MAX_RESIDENT_POINTS));
+}
+
+TEST(PointNodeTest, OffloadSerialiseMatchesInMemory)
+{
+	int total = REPO_PC_NODE_MAX_RESIDENT_POINTS * 2 + 123;
+
+	auto offloaded = makeOffloadTestNode(makeTestStore(), total);
+	auto reference = makeOffloadTestNode(nullptr, total);
+
+	RepoBSON a = (RepoBSON)offloaded;
+	RepoBSON b = (RepoBSON)reference;
+
+	EXPECT_THAT(a.getIntField(REPO_NODE_POINT_LABEL_POINTS_COUNT), Eq(total));
+	EXPECT_THAT(a.getIntField(REPO_NODE_POINT_LABEL_POINTS_COUNT), Eq(b.getIntField(REPO_NODE_POINT_LABEL_POINTS_COUNT)));
+
+	std::vector<repo::lib::RepoVector3D> pointsA, pointsB;
+	a.getBinaryFieldAsVector(REPO_NODE_POINT_LABEL_POINTS, pointsA);
+	b.getBinaryFieldAsVector(REPO_NODE_POINT_LABEL_POINTS, pointsB);
+	EXPECT_THAT(pointsA, Eq(pointsB));
+
+	std::vector<repo::lib::repo_color4d_t> coloursA, coloursB;
+	a.getBinaryFieldAsVector(REPO_NODE_POINT_LABEL_COLOURS, coloursA);
+	b.getBinaryFieldAsVector(REPO_NODE_POINT_LABEL_COLOURS, coloursB);
+	EXPECT_THAT(coloursA, Eq(coloursB));
+}
+
+TEST(PointNodeTest, OffloadExactMultipleOfLimit)
+{
+	int total = REPO_PC_NODE_MAX_RESIDENT_POINTS * 2;
+
+	auto offloaded = makeOffloadTestNode(makeTestStore(), total);
+	EXPECT_THAT(offloaded.getNumPoints(), Eq(total));
+
+	RepoBSON a = (RepoBSON)offloaded;
+	std::vector<repo::lib::RepoVector3D> points;
+	a.getBinaryFieldAsVector(REPO_NODE_POINT_LABEL_POINTS, points);
+	EXPECT_THAT(points.size(), Eq(total));
 }
 
 TEST(PointNodeTest, SEqualTest)

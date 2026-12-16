@@ -95,8 +95,33 @@ void PointNode::serialise(repo::core::model::RepoBSONBuilder& builder) const
 	{
 		throw repo::lib::RepoException("Attribute length mismatch on point node serialisation.");
 	}
-	appendPoints(builder, points);
-	appendColourAttributes(builder, colourAttributes);
+
+	if (offloadedRegions.empty())
+	{
+		appendPoints(builder, points);
+		appendColourAttributes(builder, colourAttributes);
+		return;
+	}
+
+	// Reload offloaded batches; the combined copies are released when this function returns
+	std::vector<repo::lib::RepoVector3D> allPoints;
+	std::vector<repo::lib::repo_color4d_t> allColours;
+	allPoints.reserve(getNumPoints());
+	allColours.reserve(getNumPoints());
+	for (auto& region : offloadedRegions)
+	{
+		auto packed = store->read(region);
+		for (auto& p : packed)
+		{
+			allPoints.emplace_back((float)p.x, (float)p.y, (float)p.z);
+			allColours.emplace_back(p.r, p.g, p.b, p.a);
+		}
+	}
+	allPoints.insert(allPoints.end(), points.begin(), points.end());
+	allColours.insert(allColours.end(), colourAttributes.begin(), colourAttributes.end());
+
+	appendPoints(builder, allPoints);
+	appendColourAttributes(builder, allColours);
 }
 
 PointNode PointNode::cloneAndApplyTransformation(
@@ -125,6 +150,30 @@ void PointNode::addPoint(const PointData& point)
 {
 	points.push_back(point.position);
 	colourAttributes.push_back(point.colour);
+
+	if (store && points.size() >= REPO_PC_NODE_MAX_RESIDENT_POINTS)
+	{
+		offloadResidentPoints();
+	}
+}
+
+void PointNode::offloadResidentPoints()
+{
+	std::vector<repo::lib::pointcloud::PackedPoint> packed;
+	packed.reserve(points.size());
+	for (size_t i = 0; i < points.size(); i++)
+	{
+		auto& p = points[i];
+		auto& c = colourAttributes[i];
+		packed.push_back({ p.x, p.y, p.z, c.r, c.g, c.b, c.a });
+	}
+
+	offloadedRegions.push_back(store->write(packed));
+	offloadedCount += (std::uint32_t)points.size();
+
+	// Release the memory, not just the elements
+	std::vector<repo::lib::RepoVector3D>().swap(points);
+	std::vector<repo::lib::repo_color4d_t>().swap(colourAttributes);
 }
 
 bool PointNode::sEqual(const RepoNode& other) const

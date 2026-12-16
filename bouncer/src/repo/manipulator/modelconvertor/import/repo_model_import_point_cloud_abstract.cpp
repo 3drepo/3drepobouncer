@@ -41,6 +41,8 @@ void AbstractPointCloudImport::createNode(
 			"",
 			{ rootNodeId }));
 
+	node->setTemporaryPointStore(pointStore);
+
 	// Add the finished node to the collection and get its new index
 	nodes.push_back(std::move(node));
 	int nodeIndex = nodes.size() - 1;
@@ -288,6 +290,10 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	createRootNode(sceneBuilder.get());
 
 	// First, initialise structures to keep track of nodes.
+	// The store is created with a random UUID so concurrent imports don't collide.
+	pointStore = std::make_shared<repo::lib::pointcloud::TemporaryPointStore>(
+		std::filesystem::temp_directory_path() /
+		(settings.getRevisionId().toString() + "_" + repo::lib::RepoUUID::createUUID().toString() + "_importPoints.bin"));
 	nodes = std::vector<std::unique_ptr<repo::core::model::PointNode>>();
 	nodeIndices.resize(noCells, -1);
 
