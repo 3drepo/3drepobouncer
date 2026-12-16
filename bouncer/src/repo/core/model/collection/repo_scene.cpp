@@ -389,12 +389,9 @@ bool RepoScene::isMissingNodes() const {
 
 void repo::core::model::RepoScene::setSceneBounds(repo::lib::RepoBounds bounds)
 {
-	// This is only used for the point cloud geometry type since it is calculated on import.
-	if (geometryType != SceneGeometryType::POINTCLOUD)
-	{
-		repoWarning << "Attempting to set scene bounds for a scene geometry type that is not a Point Cloud. This is not supported.";
-		return;
-	}
+	// Note: this is currently only used for the point cloud geometry type since it is calculated on import.
+	// The mesh importers are currently NOT setting this member since it is not used later in the optimisation
+	// for them.
 
 	sceneBounds = bounds;
 }

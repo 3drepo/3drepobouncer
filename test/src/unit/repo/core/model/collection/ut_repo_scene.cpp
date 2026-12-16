@@ -1167,31 +1167,18 @@ TEST(RepoSceneTest, getSceneBoundingBox)
 {
 	auto handler = getHandler();
 
-	// The mesh importers are currently not setting this member variable.
-	{
-		RepoScene scene;
-		EXPECT_THROW(scene.getSceneBoundingBox(), repo::lib::RepoException);
+	RepoScene scene;
+	auto boundsActual = scene.getSceneBoundingBox();
+	EXPECT_THAT(boundsActual, Eq(repo::lib::RepoBounds()));
 
-		auto bb = scene.getSceneBoundingBox();
-		EXPECT_THAT(bb, Eq(repo::lib::RepoBounds()));
-	}
+	// Set bounds
+	auto min = repo::lib::RepoVector3D(1.f, 2.f, 3.f);
+	auto max = repo::lib::RepoVector3D(4.f, 5.f, 6.f);
+	auto boundsExpected = repo::lib::RepoBounds(min, max);
+	scene.setSceneBounds(boundsExpected);
 
-	// For point cloud scenes, the scene bounding box is set during import and the scene
-	// object should draws from this stored value
-	{
-		RepoScene scene;
-		EXPECT_THROW(scene.getSceneBoundingBox(), repo::lib::RepoException);
-
-		auto min = repo::lib::RepoVector3D(1.f, 2.f, 3.f);
-		auto max = repo::lib::RepoVector3D(4.f, 5.f, 6.f);
-		auto boundsExpected = repo::lib::RepoBounds(min, max);
-
-		scene.setSceneGeometryType(repo::core::model::RepoScene::SceneGeometryType::POINTCLOUD);
-		scene.setSceneBounds(boundsExpected);
-
-		auto boundsActual = scene.getSceneBoundingBox();
-		EXPECT_THAT(boundsActual, Eq(boundsExpected));
-	}
+	boundsActual = scene.getSceneBoundingBox();
+	EXPECT_THAT(boundsActual, Eq(boundsExpected));
 }
 
 TEST(RepoSceneTest, getNodeBySharedID)
