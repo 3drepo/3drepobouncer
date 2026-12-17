@@ -7,10 +7,12 @@
 set(SOURCES
 	${SOURCES}
 	${CMAKE_CURRENT_SOURCE_DIR}/repo_point_cloud_utils.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/repo_temporary_point_store.cpp
 	CACHE STRING "SOURCES" FORCE)
 
 set(HEADERS
 	${HEADERS}
 	${CMAKE_CURRENT_SOURCE_DIR}/repo_point_cloud_utils.h
+	${CMAKE_CURRENT_SOURCE_DIR}/repo_temporary_point_store.h
 	CACHE STRING "HEADERS" FORCE)
 
