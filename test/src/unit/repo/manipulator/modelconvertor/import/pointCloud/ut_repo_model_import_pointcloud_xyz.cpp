@@ -16,6 +16,8 @@
 */
 
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <gtest/gtest.h>
 #include <repo/manipulator/modelconvertor/import/repo_model_import_xyz.h>
 #include <test/src/unit/repo_test_utils.h>
@@ -26,280 +28,331 @@ using namespace repo::manipulator::modelconvertor;
 using namespace repo::test::utils::point;
 using namespace testing;
 
-#define TESTDB "PCImportTestXYZ"
-#define FILE_TESTDATA "/PointClouds/XYZ/TestData.csv"
-#define FILE_POS_RGBA "/PointClouds/XYZ/Pos_RGBA.xyz"
-#define FILE_POS_RGB "/PointClouds/XYZ/Pos_RGB.xyz"
-#define FILE_POS "/PointClouds/XYZ/Pos.xyz"
-#define FILE_NOCOLUMNDESC "/PointClouds/XYZ/NoColumnDesc.xyz"
-#define FILE_POS_INCOMPLETE "/PointClouds/XYZ/Pos_incomplete.xyz"
-#define FILE_POS_RGB_INCOMPLETE "/PointClouds/XYZ/Pos_RGB_incomplete.xyz"
-#define FILE_POS_RGBA_UNORDERED "/PointClouds/XYZ/Pos_RGBA_unordered.xyz"
-#define FILE_NOPOINTS "/PointClouds/XYZ/NoPoints.xyz"
-#define FILE_WRONGDELIMITER "/PointClouds/XYZ/WrongDelimiter.xyz"
-
 // Class inheriting from the XYZ Model import for testing purposes.
 // It allows us to call the protected methods the abstract importer
 // uses from the outside.
 class XYZModelImportTestExtension : public XYZModelImport
 {
 public:
-	XYZModelImportTestExtension(const ModelImportConfig& settings)
-		: XYZModelImport(settings)
-	{
+    XYZModelImportTestExtension(const ModelImportConfig& settings)
+        : XYZModelImport(settings)
+    {
 
-	}
+    }
 
-	~XYZModelImportTestExtension()
-	{
+    ~XYZModelImportTestExtension()
+    {
 
-	}
+    }
 
-	bool getNextPointPublic(repo::core::model::PointData& point) 
-	{
-		return getNextPoint(point);
-	}
+    bool getNextPointPublic(repo::core::model::PointData& point)
+    {
+        return getNextPoint(point);
+    }
 
-	void resetReaderPublic()
-	{
-		resetReader();
-	}
+    void resetReaderPublic()
+    {
+        resetReader();
+    }
 
-	void loadFilePublic(std::string filePath)
-	{
-		loadFile(filePath);
-	}
+    void loadFilePublic(std::string filePath)
+    {
+        loadFile(filePath);
+    }
 };
 
-std::vector<repo::core::model::PointData> getTestPoints()
+// Raw values of a test point as they appear in a file.
+// Colour and intensity values are in the range 0-255.
+struct RawPoint
 {
-	auto points = std::vector<repo::core::model::PointData>();
+    double x, y, z;
+    double r, g, b, a;
+    double intensity;
+};
 
-	std::ifstream stream(getDataPath(FILE_TESTDATA));
-	EXPECT_TRUE(stream.is_open());
-	EXPECT_TRUE(stream.good());
+static const std::vector<RawPoint> TEST_POINTS = {
+    { 0, 0, 0, 0, 0, 0, 0, 0 },
+    { 1.5, -2.25, 3.125, 255, 128, 0, 255, 17 },
+    { -1000.5, 2000.75, -3000.125, 12, 34, 56, 78, 128 },
+    { 123456.789, -0.001, 42, 200, 100, 50, 25, 255 },
+    { -7, 8, -9, 1, 2, 3, 4, 99 },
+};
 
-	while (!stream.eof())
-	{
-		// Get the next line
-		std::string line;
-		std::getline(stream, line);
+static float toUnit(double v)
+{
+    return static_cast<float>(v / 255);
+}
 
-		// Split the line by delimiter ","
-		std::stringstream ss(line);
-		std::string item;
-		std::vector<std::string> results;
-		char delim = ',';
-		while (std::getline(ss, item, delim))
-		{
-			results.push_back(item);
-		}
-	
-		EXPECT_TRUE(results.size() == 7);
+// Writes an XYZ file with the given contents to the temp directory and
+// returns its path.
+static std::string writeTempXYZ(const std::string& name, const std::string& contents)
+{
+    auto path = std::filesystem::temp_directory_path() / ("ut_xyz_" + name + ".xyz");
+    std::ofstream out(path, std::ios::out | std::ios::binary | std::ios::trunc);
+    EXPECT_TRUE(out.is_open());
+    out << contents;
+    out.close();
+    return path.string();
+}
 
-		double x = std::stod(results[0]);
-		double y = std::stod(results[1]);
-		double z = std::stod(results[2]);
-		float r = std::stof(results[3]) / 255.f;
-		float g = std::stof(results[4]) / 255.f;
-		float b = std::stof(results[5]) / 255.f;
-		float a = std::stof(results[6]) / 255.f;
+// Builds the contents of an XYZ file from the test points, writing the
+// columns in the order given. Supported column names are X, Y, Z, R, G,
+// B, A and Intensity; values of any other column are written as 0.
+static std::string buildXYZ(const std::vector<std::string>& columns, const std::string& newline = "\n")
+{
+    std::ostringstream ss;
+    ss.precision(17);
 
-		repo::lib::RepoVector3D64 pos(x, y, z);
-		repo::lib::repo_color4d_t col(r, g, b, a);
+    for (size_t i = 0; i < columns.size(); i++)
+        ss << (i ? " " : "") << columns[i];
+    ss << newline;
 
-		repo::core::model::PointData point(pos, col);
-		points.push_back(point);
-	}
+    for (const auto& p : TEST_POINTS)
+    {
+        for (size_t i = 0; i < columns.size(); i++)
+        {
+            const auto& c = columns[i];
+            double v = 0;
+            if (c == "X") v = p.x;
+            else if (c == "Y") v = p.y;
+            else if (c == "Z") v = p.z;
+            else if (c == "R") v = p.r;
+            else if (c == "G") v = p.g;
+            else if (c == "B") v = p.b;
+            else if (c == "A") v = p.a;
+            else if (c == "x") v = p.x;
+            else if (c == "y") v = p.y;
+            else if (c == "z") v = p.z;
+            else if (c == "r") v = p.r;
+            else if (c == "g") v = p.g;
+            else if (c == "b") v = p.b;
+            else if (c == "a") v = p.a;
+            else if (c == "Intensity" || c == "intensity" || c == "INTENSITY" || c == "InTeNsItY") v = p.intensity;
+            ss << (i ? " " : "") << v;
+        }
+        ss << newline;
+    }
 
-	EXPECT_TRUE(points.size() > 0);
+    return ss.str();
+}
 
-	return points;
+static void expectPoint(
+    XYZModelImportTestExtension& importer,
+    double x, double y, double z,
+    float r, float g, float b, float a)
+{
+    auto point = repo::core::model::PointData();
+    ASSERT_TRUE(importer.getNextPointPublic(point));
+    EXPECT_DOUBLE_EQ(point.position.x, x);
+    EXPECT_DOUBLE_EQ(point.position.y, y);
+    EXPECT_DOUBLE_EQ(point.position.z, z);
+    EXPECT_FLOAT_EQ(point.colour.r, r);
+    EXPECT_FLOAT_EQ(point.colour.g, g);
+    EXPECT_FLOAT_EQ(point.colour.b, b);
+    EXPECT_FLOAT_EQ(point.colour.a, a);
+}
+
+enum class ExpectedColour { None, RGB, RGBA, Intensity };
+
+// Reads all test points from the importer and checks them against the
+// expected values, then checks that no further points are returned.
+static void expectAllPoints(XYZModelImportTestExtension& importer, ExpectedColour colour)
+{
+    for (const auto& p : TEST_POINTS)
+    {
+        switch (colour)
+        {
+        case ExpectedColour::None:
+            expectPoint(importer, p.x, p.y, p.z, 0, 0, 0, 1);
+            break;
+        case ExpectedColour::RGB:
+            expectPoint(importer, p.x, p.y, p.z, toUnit(p.r), toUnit(p.g), toUnit(p.b), 1);
+            break;
+        case ExpectedColour::RGBA:
+            expectPoint(importer, p.x, p.y, p.z, toUnit(p.r), toUnit(p.g), toUnit(p.b), toUnit(p.a));
+            break;
+        case ExpectedColour::Intensity:
+            expectPoint(importer, p.x, p.y, p.z, toUnit(p.intensity), toUnit(p.intensity), toUnit(p.intensity), 1);
+            break;
+        }
+    }
+
+    auto anotherPoint = repo::core::model::PointData();
+    EXPECT_FALSE(importer.getNextPointPublic(anotherPoint));
+}
+
+static void checkImport(const std::string& name, const std::vector<std::string>& columns, ExpectedColour colour)
+{
+    SCOPED_TRACE(name);
+    ModelImportConfig config = ModelImportConfig();
+    XYZModelImportTestExtension importer(config);
+    importer.loadFilePublic(writeTempXYZ(name, buildXYZ(columns)));
+    expectAllPoints(importer, colour);
 }
 
 TEST(PointCloudImportXYZ, NoFile)
 {
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
+    ModelImportConfig config = ModelImportConfig();
+    XYZModelImportTestExtension importer(config);
 
-	// Load file that does not exist
-	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath("thisFileDoesNotExist.xyz")), repo::lib::RepoException);
-}
-
-TEST(PointCloudImportXYZ, PositionAndColourRGBA)
-{
-	// Get test data
-	auto testData = getTestPoints();
-
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
-
-	// Load file
-	mockImporter->loadFilePublic(getDataPath(FILE_POS_RGBA));
-
-	// Check loaded data against test data
-	for (int i = 0; i < testData.size(); i++)
-	{
-		auto expectedPoint = testData[i];
-
-		auto actualPoint = repo::core::model::PointData();
-		EXPECT_TRUE(mockImporter->getNextPointPublic(actualPoint));
-
-		EXPECT_TRUE(expectedPoint == actualPoint);
-	}
-
-	// Trying to get another point should return false
-	auto anotherPoint = repo::core::model::PointData();
-	EXPECT_FALSE(mockImporter->getNextPointPublic(anotherPoint));
-
-	// After resetting the reader, we should be able to check the loaded data
-	// against the test data again.
-	mockImporter->resetReaderPublic();
-	for (int i = 0; i < testData.size(); i++)
-	{
-		auto expectedPoint = testData[i];
-
-		auto actualPoint = repo::core::model::PointData();
-		EXPECT_TRUE(mockImporter->getNextPointPublic(actualPoint));
-
-		EXPECT_TRUE(expectedPoint == actualPoint);
-	}
-}
-
-TEST(PointCloudImportXYZ, PositionAndColourRGB)
-{
-	// Get test data
-	auto testData = getTestPoints();
-
-	// Alter the test data so that the A channel is set to 1.0 as it would
-	// be if the data is missing that colour
-	for (auto& point : testData)
-	{
-		point.colour.a = 1.0f;
-	}
-
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
-
-	// Load file
-	mockImporter->loadFilePublic(getDataPath(FILE_POS_RGB));
-
-	// Check loaded data against test data
-	for (int i = 0; i < testData.size(); i++)
-	{
-		auto expectedPoint = testData[i];
-
-		auto actualPoint = repo::core::model::PointData();
-		EXPECT_TRUE(mockImporter->getNextPointPublic(actualPoint));
-
-		EXPECT_TRUE(expectedPoint == actualPoint);
-	}
+    auto path = std::filesystem::temp_directory_path() / "ut_xyz_thisFileDoesNotExist.xyz";
+    std::filesystem::remove(path);
+    EXPECT_THROW(importer.loadFilePublic(path.string()), repo::lib::RepoException);
 }
 
 TEST(PointCloudImportXYZ, PositionOnly)
 {
-	// Get test data
-	auto testData = getTestPoints();
-
-	// Alter the test data so that the colour is set to 0, 0, 0, 1 
-	// as it would be if the data is missing the colour
-	for (auto& point : testData)
-	{
-		point.colour = repo::lib::repo_color4d_t(0, 0, 0, 1);
-	}
-
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
-
-	// Load file
-	mockImporter->loadFilePublic(getDataPath(FILE_POS));
-
-	// Check loaded data against test data
-	for (int i = 0; i < testData.size(); i++)
-	{
-		auto expectedPoint = testData[i];
-
-		auto actualPoint = repo::core::model::PointData();
-		EXPECT_TRUE(mockImporter->getNextPointPublic(actualPoint));
-
-		EXPECT_TRUE(expectedPoint == actualPoint);
-	}
+    checkImport("Pos", { "X", "Y", "Z" }, ExpectedColour::None);
 }
 
-TEST(PointCloudImportXYZ, NoColumnDescriptors)
+TEST(PointCloudImportXYZ, PositionAndIntensity)
 {
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
-
-	// Load file with missing column descriptors
-	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath(FILE_NOCOLUMNDESC)), repo::lib::RepoException);
+    checkImport("PosIntensity", { "X", "Y", "Z", "Intensity" }, ExpectedColour::Intensity);
 }
 
-TEST(PointCloudImportXYZ, MissingColumns)
+TEST(PointCloudImportXYZ, PositionAndColourRGB)
 {
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
+    checkImport("PosRGB", { "X", "Y", "Z", "R", "G", "B" }, ExpectedColour::RGB);
+}
 
-	// Load file (incomplete position)
-	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath(FILE_POS_INCOMPLETE)), repo::lib::RepoException);
+TEST(PointCloudImportXYZ, PositionAndColourRGBA)
+{
+    checkImport("PosRGBA", { "X", "Y", "Z", "R", "G", "B", "A" }, ExpectedColour::RGBA);
+}
 
-	// Load file (incomplete colour)
-	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath(FILE_POS_RGB_INCOMPLETE)), repo::lib::RepoException);
+TEST(PointCloudImportXYZ, PositionColourRGBAndIntensity)
+{
+    // RGB takes precedence over intensity, regardless of column order
+    checkImport("PosRGBIntensity", { "X", "Y", "Z", "R", "G", "B", "Intensity" }, ExpectedColour::RGB);
+    checkImport("PosIntensityRGB", { "X", "Y", "Z", "Intensity", "R", "G", "B" }, ExpectedColour::RGB);
+}
+
+TEST(PointCloudImportXYZ, PositionColourRGBAAndIntensity)
+{
+    // RGBA takes precedence over intensity, regardless of column order
+    checkImport("PosRGBAIntensity", { "X", "Y", "Z", "R", "G", "B", "A", "Intensity" }, ExpectedColour::RGBA);
+    checkImport("PosIntensityRGBA", { "Intensity", "X", "Y", "Z", "R", "G", "B", "A" }, ExpectedColour::RGBA);
 }
 
 TEST(PointCloudImportXYZ, ColumnsUnordered)
 {
-	// Get test data
-	auto testData = getTestPoints();
+    checkImport("PosRGBAUnordered", { "B", "Y", "A", "R", "Z", "G", "X" }, ExpectedColour::RGBA);
+    checkImport("PosIntensityUnordered", { "Intensity", "Z", "Y", "X" }, ExpectedColour::Intensity);
+    checkImport("PosRGBAIntensityUnordered", { "A", "Intensity", "B", "X", "G", "Z", "R", "Y" }, ExpectedColour::RGBA);
+}
 
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
+TEST(PointCloudImportXYZ, UnknownColumnsIgnored)
+{
+    checkImport("PosUnknown", { "X", "Foo", "Y", "Z", "Bar" }, ExpectedColour::None);
+    checkImport("PosRGBUnknown", { "X", "Y", "Z", "Nx", "R", "G", "B", "Ny" }, ExpectedColour::RGB);
+}
 
-	// Load file
-	mockImporter->loadFilePublic(getDataPath(FILE_POS_RGBA_UNORDERED));
+TEST(PointCloudImportXYZ, CommentedHeader)
+{
+    ModelImportConfig config = ModelImportConfig();
+    XYZModelImportTestExtension importer(config);
+    importer.loadFilePublic(writeTempXYZ("CommentedHeader", "//" + buildXYZ({ "X", "Y", "Z", "R", "G", "B" })));
+    expectAllPoints(importer, ExpectedColour::RGB);
+}
 
-	// Check loaded data against test data
-	for (int i = 0; i < testData.size(); i++)
-	{
-		auto expectedPoint = testData[i];
+TEST(PointCloudImportXYZ, HashCommentedHeader)
+{
+    const std::vector<std::string> prefixes = { "#", "# ", "// ", " #" };
+    for (const auto& prefix : prefixes)
+    {
+        SCOPED_TRACE(prefix);
+        ModelImportConfig config = ModelImportConfig();
+        XYZModelImportTestExtension importer(config);
+        importer.loadFilePublic(writeTempXYZ("HashCommentedHeader", prefix + buildXYZ({ "X", "Y", "Z", "R", "G", "B" })));
+        expectAllPoints(importer, ExpectedColour::RGB);
+    }
+}
 
-		auto actualPoint = repo::core::model::PointData();
-		EXPECT_TRUE(mockImporter->getNextPointPublic(actualPoint));
+TEST(PointCloudImportXYZ, CaseInsensitiveColumns)
+{
+    checkImport("LowerCase", { "x", "y", "z", "r", "g", "b", "a" }, ExpectedColour::RGBA);
+    checkImport("LowerIntensity", { "x", "y", "z", "intensity" }, ExpectedColour::Intensity);
+    checkImport("UpperIntensity", { "X", "Y", "Z", "INTENSITY" }, ExpectedColour::Intensity);
+    checkImport("MixedIntensity", { "x", "Y", "z", "InTeNsItY" }, ExpectedColour::Intensity);
+}
 
-		EXPECT_TRUE(expectedPoint == actualPoint);
-	}
+TEST(PointCloudImportXYZ, WindowsLineEndings)
+{
+    ModelImportConfig config = ModelImportConfig();
+    XYZModelImportTestExtension importer(config);
+    importer.loadFilePublic(writeTempXYZ("CRLF", buildXYZ({ "X", "Y", "Z", "Intensity" }, "\r\n")));
+    expectAllPoints(importer, ExpectedColour::Intensity);
+}
+
+TEST(PointCloudImportXYZ, ResetReader)
+{
+    ModelImportConfig config = ModelImportConfig();
+    XYZModelImportTestExtension importer(config);
+    importer.loadFilePublic(writeTempXYZ("Reset", buildXYZ({ "X", "Y", "Z", "R", "G", "B", "A" })));
+
+    expectAllPoints(importer, ExpectedColour::RGBA);
+
+    // After resetting the reader, we should be able to read the same data again
+    importer.resetReaderPublic();
+    expectAllPoints(importer, ExpectedColour::RGBA);
+}
+
+TEST(PointCloudImportXYZ, ValidColumnCombinations)
+{
+    const std::vector<std::pair<std::string, std::string>> headers = {
+        { "Pos", "X Y Z" },
+        { "PosIntensity", "X Y Z Intensity" },
+        { "PosRGB", "X Y Z R G B" },
+        { "PosRGBA", "X Y Z R G B A" },
+        { "PosRGBIntensity", "X Y Z R G B Intensity" },
+        { "PosRGBAIntensity", "X Y Z R G B A Intensity" },
+    };
+
+    for (auto& [name, header] : headers)
+    {
+        ModelImportConfig config = ModelImportConfig();
+        XYZModelImportTestExtension importer(config);
+        EXPECT_NO_THROW(importer.loadFilePublic(writeTempXYZ("Valid" + name, header + "\n"))) << header;
+    }
+}
+
+TEST(PointCloudImportXYZ, InvalidColumnCombinations)
+{
+    const std::vector<std::pair<std::string, std::string>> headers = {
+        { "NoColumnDesc", "1 2 3 4 5 6" },
+        { "PosIncomplete", "X Y" },
+        { "PosIncompleteRGB", "X Y R G B" },
+        { "PosIncompleteIntensity", "X Y Intensity" },
+        { "IntensityOnly", "Intensity Foo" },
+        { "RGBIntensity", "R G B Intensity" },
+        { "PosRG", "X Y Z R G" },
+        { "PosRGIntensity", "X Y Z R G Intensity" },
+        { "PosA", "X Y Z A" },
+        { "PosAIntensity", "X Y Z A Intensity" },
+        { "PosRGA", "X Y Z R G A" },
+    };
+
+    for (auto& [name, header] : headers)
+    {
+        ModelImportConfig config = ModelImportConfig();
+        XYZModelImportTestExtension importer(config);
+        EXPECT_THROW(importer.loadFilePublic(writeTempXYZ("Invalid" + name, header + "\n")), repo::lib::RepoException) << header;
+    }
 }
 
 TEST(PointCloudImportXYZ, NoPoints)
 {
-	// Get test data
-	auto testData = getTestPoints();
+    ModelImportConfig config = ModelImportConfig();
+    XYZModelImportTestExtension importer(config);
+    importer.loadFilePublic(writeTempXYZ("NoPoints", "X Y Z R G B\n"));
 
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
-
-	// Load file
-	mockImporter->loadFilePublic(getDataPath(FILE_NOPOINTS));
-
-	// Trying to get a point should return false
-	auto point = repo::core::model::PointData();
-	EXPECT_FALSE(mockImporter->getNextPointPublic(point));
+    auto point = repo::core::model::PointData();
+    EXPECT_FALSE(importer.getNextPointPublic(point));
 }
 
 TEST(PointCloudImportXYZ, WrongDelimiter)
 {
-	// Create importer
-	ModelImportConfig config = ModelImportConfig();
-	auto mockImporter = std::make_unique<XYZModelImportTestExtension>(config);
-
-	// Load file
-	EXPECT_THROW(mockImporter->loadFilePublic(getDataPath(FILE_WRONGDELIMITER)), repo::lib::RepoException);
+    ModelImportConfig config = ModelImportConfig();
+    XYZModelImportTestExtension importer(config);
+    EXPECT_THROW(importer.loadFilePublic(writeTempXYZ("WrongDelimiter", "X,Y,Z,R,G,B\n1,2,3,4,5,6\n")), repo::lib::RepoException);
 }

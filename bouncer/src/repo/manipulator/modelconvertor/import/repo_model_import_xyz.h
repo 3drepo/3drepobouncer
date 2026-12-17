@@ -60,8 +60,12 @@ namespace repo {
 				// allocated once and not once per point.
 				std::string lineBuffer;
 
-				enum ColumnType {PosX, PosY, PosZ, ColR, ColG, ColB, ColA, UNKNOWN};
+				enum ColumnType {PosX, PosY, PosZ, ColR, ColG, ColB, ColA, Intensity, UNKNOWN};
 				std::vector<ColumnType> schema;
+
+				// True if the schema contains RGB(A) columns. If so, they take
+				// precedence over the Intensity column for the point colour.
+				bool hasRGB = false;
 			};
 		} // namespace modelconvertor
 	} // namespace manipulator

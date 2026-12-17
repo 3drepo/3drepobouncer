@@ -17,6 +17,8 @@
 
 #include "repo_model_import_xyz.h"
 
+#include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <filesystem>
 #include <string_view>
@@ -122,6 +124,17 @@ bool repo::manipulator::modelconvertor::XYZModelImport::getNextPoint(repo::core:
 		case ColumnType::ColA:
 			point.colour.a = static_cast<float>(value / 255);
 			break;
+		case ColumnType::Intensity:
+			// Intensity is only used for the colour if RGB(A) is absent
+			if (!hasRGB)
+			{
+				const float intensity = static_cast<float>(value / 255);
+				point.colour.r = intensity;
+				point.colour.g = intensity;
+				point.colour.b = intensity;
+				point.colour.a = 1.f;
+			}
+			break;
 		default:
 			break;
 		}
@@ -172,10 +185,15 @@ void XYZModelImport::loadFile(std::string filePath)
 	if (!line.empty() && line.back() == '\r')
 		line.pop_back();
 
-	// Remove "//" from the first line (if present)
-	std::size_t found = line.find("//");
-	if (found != std::string::npos)
-		line.erase(found, 2);
+	// Remove a leading comment marker ("//" or "#") from the first line (if present)
+	const std::size_t start = line.find_first_not_of(' ');
+	if (start != std::string::npos)
+	{
+		if (line.compare(start, 2, "//") == 0)
+			line.erase(start, 2);
+		else if (line.compare(start, 1, "#") == 0)
+			line.erase(start, 1);
+	}
 
 	// Split the line by delimiter " " to get schema
 	std::stringstream ss(line);
@@ -190,10 +208,21 @@ void XYZModelImport::loadFile(std::string filePath)
 	// Bit 3: R
 	// Bit 4: G
 	// Bit 5: B
+	// Bit 6: A
+	// Bit 7: Intensity
 	uint8_t mask = 0;
 
 	while (std::getline(ss, item, delim))
 	{
+		// Skip empty tokens (e.g. a space after the comment marker or repeated
+		// spaces), consistent with how data rows are parsed.
+		if (item.empty())
+			continue;
+
+		// Column names are matched case-insensitively
+		std::transform(item.begin(), item.end(), item.begin(),
+			[](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+
 		if (item == "X")
 		{
 			schema.push_back(ColumnType::PosX);
@@ -227,6 +256,12 @@ void XYZModelImport::loadFile(std::string filePath)
 		else if (item == "A")
 		{
 			schema.push_back(ColumnType::ColA);
+			mask |= (1 << 6);
+		}
+		else if (item == "INTENSITY")
+		{
+			schema.push_back(ColumnType::Intensity);
+			mask |= (1 << 7);
 		}
 		else
 			schema.push_back(ColumnType::UNKNOWN);
@@ -240,12 +275,17 @@ void XYZModelImport::loadFile(std::string filePath)
 	{
 		throw repo::lib::RepoException("Could not read point cloud schema. Column descriptions missing?");
 	}
-	// We allow position only (value 7) or position with RGB colour (value 63).
-	// Anything under, above, or in between would mean incomplete information
-	else if (mask != 63 && mask != 7)
+
+	// Position (XYZ) is always required. Colour may be absent, RGB or RGBA.
+	// Intensity is optional and may be combined with any of these.
+	const uint8_t posBits = mask & 0x07;
+	const uint8_t colBits = (mask >> 3) & 0x0F;
+	if (posBits != 0x07 || (colBits != 0x00 && colBits != 0x07 && colBits != 0x0F))
 	{
 		throw repo::lib::RepoException("Required Columns missing. Incomplete position or column information");
 	}
+
+	hasRGB = colBits != 0;
 }
 
 repo::core::model::RepoScene* XYZModelImport::importModel(std::string filePath, std::string fileName, std::shared_ptr<repo::core::handler::AbstractDatabaseHandler> handler, uint8_t& errMsg)
