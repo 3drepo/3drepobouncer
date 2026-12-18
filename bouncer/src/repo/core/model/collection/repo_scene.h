@@ -77,6 +77,13 @@ namespace repo {
 				*/
 				enum class GraphType { DEFAULT, OPTIMIZED };
 
+				/// <summary>
+				/// MESH -       The scene is for mesh geometry (triangles or lines) and will be processed using the
+				///              regular multipart optimiser
+				/// POINTCLOUD - The scene is for point cloud data and will be processed using the point cloud optimiser
+				/// </summary>
+				enum class SceneGeometryType { MESH, POINTCLOUD };
+
 				/*
 				* A completely empty scene - it must be both revisioned and populated before
 				* it can be committed.
@@ -695,6 +702,28 @@ namespace repo {
 				*/
 				void reorientateDirectXModel();
 
+				/// <summary>
+				/// Sets the geometry type of this scene.
+				/// </summary>
+				/// <param name="type">The new geometry type.
+				/// Can be either mesh or point cloud.</param>
+				void setSceneGeometryType(SceneGeometryType type)
+				{
+					geometryType = type;
+				}
+
+				/// <summary>
+				/// Returns the geometry type of this scene.
+				/// </summary>
+				/// <returns>The geometry type. Can be either
+				/// mesh or point cloud.</returns>
+				SceneGeometryType getSceneGeometryType() const
+				{
+					return geometryType;
+				}
+
+				void setSceneBounds(repo::lib::RepoBounds bounds);
+
 				/**
 				* ----------------------------------------------------------
 				*/
@@ -753,19 +782,6 @@ namespace repo {
 				*/
 				void commitSceneChanges(repo::core::handler::AbstractDatabaseHandler *handler);
 
-				/**
-				* Recursive function to find the scene's bounding box
-				* @param gtype type of graph to navigate
-				* @param node current node
-				* @param mat transformation matrix
-				* @param bbox boudning box (to return/update)
-				*/
-				void getSceneBoundingBoxInternal(
-					const GraphType            &gType,
-					const RepoNode             *node,
-					const repo::lib::RepoMatrix   &mat,
-					repo::lib::RepoBounds&bbox) const;
-
 				ModelRevisionNode getRevisionNode(
 					repo::core::handler::AbstractDatabaseHandler *handler);
 
@@ -821,6 +837,9 @@ namespace repo {
 				std::vector<uint8_t> taskList;
 				std::unordered_map<std::string, std::vector<uint8_t>> frameStates;
 				std::set<repo::lib::RepoUUID> defaultInvisible;
+
+				SceneGeometryType geometryType = SceneGeometryType::MESH; // Default to mesh
+				repo::lib::RepoBounds sceneBounds; // Only used for Point Cloud geometry Type
 
 				/*
 				* ---------------- Scene Graph Details ----------------

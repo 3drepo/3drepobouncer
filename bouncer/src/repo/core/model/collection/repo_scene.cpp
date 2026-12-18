@@ -387,6 +387,15 @@ bool RepoScene::isMissingNodes() const {
 	return status & REPO_SCENE_ENTITIES_BIT;
 }
 
+void repo::core::model::RepoScene::setSceneBounds(repo::lib::RepoBounds bounds)
+{
+	// Note: this is currently only used for the point cloud geometry type since it is calculated on import.
+	// The mesh importers are currently NOT setting this member since it is not used later in the optimisation
+	// for them.
+
+	sceneBounds = bounds;
+}
+
 bool RepoScene::addNodeToScene(
 	const GraphType &gType,
 	const RepoNodeSet nodes,
@@ -708,6 +717,7 @@ RepoScene::getChildrenAsNodes(
 {
 	std::vector<RepoNode*> children;
 	const repoGraphInstance &g = GraphType::OPTIMIZED == gType ? stashGraph : graph;
+	repoInfo << "Parent To Children" << g.parentToChildren.size();
 	auto it = g.parentToChildren.find(parent);
 	return it != g.parentToChildren.end() ? it->second : std::vector<RepoNode*>();
 }
@@ -785,51 +795,7 @@ std::vector<RepoNode*> RepoScene::getParentNodesFiltered(
 
 repo::lib::RepoBounds RepoScene::getSceneBoundingBox() const
 {
-	repo::lib::RepoBounds bbox;
-	GraphType gType = stashGraph.rootNode ? GraphType::OPTIMIZED : GraphType::DEFAULT;
-
-	std::vector<float> identity = {
-		1, 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, 1, 0,
-		0, 0, 0, 1,
-	};
-
-	getSceneBoundingBoxInternal(gType, gType == GraphType::OPTIMIZED ? stashGraph.rootNode : graph.rootNode, identity, bbox);
-	return bbox;
-}
-
-void RepoScene::getSceneBoundingBoxInternal(
-	const GraphType& gType,
-	const RepoNode* node,
-	const repo::lib::RepoMatrix& mat,
-	repo::lib::RepoBounds& bbox) const
-{
-	if (!node) {
-		throw repo::lib::RepoSceneProcessingException("Cannot calculate bounding box of a null node");
-	}
-	switch (node->getTypeAsEnum())
-	{
-	case NodeType::TRANSFORMATION:
-		{
-			const TransformationNode* trans = dynamic_cast<const TransformationNode*>(node);
-			auto matTransformed = mat * trans->getTransMatrix();
-
-			for (const auto& child : getChildrenAsNodes(gType, trans->getSharedID()))
-			{
-				getSceneBoundingBoxInternal(gType, child, matTransformed, bbox);
-			}
-			break;
-		}
-	case NodeType::MESH:
-		{
-			const MeshNode* mesh = dynamic_cast<const MeshNode*>(node);
-			auto newmBBox = mesh->getBoundingBox();
-			MeshNode::transformBoundingBox(newmBBox, mat);
-			bbox.encapsulate(newmBBox);
-			break;
-		}
-	}
+	return sceneBounds;
 }
 
 std::set<repo::lib::RepoUUID> RepoScene::getAllSharedIDs(

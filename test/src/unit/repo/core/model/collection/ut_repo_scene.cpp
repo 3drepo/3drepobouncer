@@ -1167,18 +1167,18 @@ TEST(RepoSceneTest, getSceneBoundingBox)
 {
 	auto handler = getHandler();
 
-	// This recalculates the bounding box based on the scene contents.
-	// This method currently requires the scene to be fully loaded into memory.
-
 	RepoScene scene;
-	EXPECT_THROW(scene.getSceneBoundingBox(), repo::lib::RepoException);
+	auto boundsActual = scene.getSceneBoundingBox();
+	EXPECT_THAT(boundsActual, Eq(repo::lib::RepoBounds()));
 
-	scene.setRevision(REPO_GTEST_DBNAME1, REPO_GTEST_DBNAME1_PROJ, REPO_GTEST_DBNAME1_REVISION);
-	EXPECT_THROW(scene.getSceneBoundingBox(), repo::lib::RepoException);
+	// Set bounds
+	auto min = repo::lib::RepoVector3D(1.f, 2.f, 3.f);
+	auto max = repo::lib::RepoVector3D(4.f, 5.f, 6.f);
+	auto boundsExpected = repo::lib::RepoBounds(min, max);
+	scene.setSceneBounds(boundsExpected);
 
-	scene.loadScene(handler.get());
-	auto bb = scene.getSceneBoundingBox();
-	EXPECT_THAT(bb, Eq(getGoldenDataForBBoxTest()));
+	boundsActual = scene.getSceneBoundingBox();
+	EXPECT_THAT(boundsActual, Eq(boundsExpected));
 }
 
 TEST(RepoSceneTest, getNodeBySharedID)
