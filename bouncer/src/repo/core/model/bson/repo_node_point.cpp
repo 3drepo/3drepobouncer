@@ -137,7 +137,7 @@ void PointNode::applyTransformation(
 {
 	if (!matrix.isIdentity())
 	{
-      repo::lib::RepoBounds transformedBounds;
+	  repo::lib::RepoBounds transformedBounds;
 		std::vector<repo::lib::pointcloud::PointRegion> transformedRegions;
 		transformedRegions.reserve(offloadedRegions.size());
 		for (const auto& region : offloadedRegions)
@@ -157,9 +157,9 @@ void PointNode::applyTransformation(
 
 		for (auto& v : points) {
 			v = matrix * v;
-         transformedBounds.encapsulate(v);
+		 transformedBounds.encapsulate(v);
 		}
-       offloadedRegions.swap(transformedRegions);
+	   offloadedRegions.swap(transformedRegions);
 		boundingBox = transformedBounds;
 	}
 }
@@ -197,19 +197,81 @@ void PointNode::offloadResidentPoints()
 bool PointNode::sEqual(const RepoNode& other) const
 {
 	auto otherPoint = dynamic_cast<const PointNode*>(&other);
-
-	bool success = false;
-
-	if (otherPoint != nullptr)
+	if (!otherPoint || !(boundingBox == otherPoint->boundingBox) || treePosition != otherPoint->treePosition)
 	{
-		success = true;
-		success &= boundingBox == otherPoint->boundingBox;
-		success &= treePosition == otherPoint->treePosition;
-		success &= points == otherPoint->points;
-		success &= colourAttributes == otherPoint->colourAttributes;
+	 return false;
 	}
 
-	return success;
+ const size_t pointCount = static_cast<size_t>(offloadedCount) + points.size();
+	const size_t colourCount = static_cast<size_t>(offloadedCount) + colourAttributes.size();
+	if (pointCount != static_cast<size_t>(otherPoint->offloadedCount) + otherPoint->points.size() ||
+		colourCount != static_cast<size_t>(otherPoint->offloadedCount) + otherPoint->colourAttributes.size())
+	{
+		return false;
+	}
+
+	// Read one batch at a time, then the resident tail, regardless of batch boundaries.
+	struct Cursor
+	{
+		const PointNode& node;
+		size_t regionIndex = 0;
+		size_t batchIndex = 0;
+		size_t residentIndex = 0;
+		std::vector<repo::lib::pointcloud::PackedPoint> batch;
+
+		void prepare()
+		{
+			while (batchIndex == batch.size() && regionIndex < node.offloadedRegions.size())
+			{
+				batch = node.store->read(node.offloadedRegions[regionIndex++]);
+				batchIndex = 0;
+			}
+		}
+
+		repo::lib::RepoVector3D point() const
+		{
+			if (batchIndex < batch.size())
+			{
+				const auto& p = batch[batchIndex];
+				return repo::lib::RepoVector3D((float)p.x, (float)p.y, (float)p.z);
+			}
+			return node.points[residentIndex];
+		}
+
+		repo::lib::repo_color4d_t colour() const
+		{
+			if (batchIndex < batch.size())
+			{
+				const auto& p = batch[batchIndex];
+				return repo::lib::repo_color4d_t(p.r, p.g, p.b, p.a);
+			}
+			return node.colourAttributes[residentIndex];
+		}
+
+		void advance()
+		{
+			if (batchIndex < batch.size())
+				++batchIndex;
+			else
+				++residentIndex;
+		}
+	};
+
+	Cursor left{ *this }, right{ *otherPoint };
+	// Compare the two attribute sequences independently, including incomplete resident tails.
+	for (size_t i = 0; i < pointCount || i < colourCount; ++i)
+	{
+		left.prepare();
+		right.prepare();
+		if ((i < pointCount && !(left.point() == right.point())) ||
+			(i < colourCount && !(left.colour() == right.colour())))
+		{
+			return false;
+		}
+		left.advance();
+		right.advance();
+	}
+	return true;
 }
 
 size_t PointNode::getSize() const

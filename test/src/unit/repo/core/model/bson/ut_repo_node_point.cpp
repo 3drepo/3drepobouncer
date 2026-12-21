@@ -324,6 +324,80 @@ TEST(PointNodeTest, CloneAndTransformOffloadedPoints)
 	}
 }
 
+class PointNodeWithManualOffload : public PointNode
+{
+public:
+	using PointNode::offloadResidentPoints;
+};
+
+static PointNodeWithManualOffload makeEqualityTestNode(
+	int total, int changedIndex = -1, bool changeColour = false, bool splitBatches = false)
+{
+	PointNodeWithManualOffload node;
+	node.setTemporaryPointStore(makeTestStore());
+	for (int i = 0; i < total; ++i)
+	{
+		const bool changed = i == changedIndex;
+		node.addPoint(PointData(
+			repo::lib::RepoVector3D64(i + (changed && !changeColour ? 1 : 0), i % 100, i % 7),
+			repo::lib::repo_color4d_t((i % 256) / 255.0f, changed && changeColour ? 0.75f : 0.5f, 0.25f, 1.0f)));
+		if (splitBatches && (i + 1 == 123 || i + 1 == 80123))
+			node.offloadResidentPoints();
+	}
+	return node;
+}
+
+TEST(PointNodeTest, SEqualAcrossStorageLayouts)
+{
+	// Exercise both empty resident tails and tails following multiple batches.
+	for (int tail : { 0, 123 })
+	{
+		SCOPED_TRACE(tail);
+		int total = REPO_PC_NODE_MAX_RESIDENT_POINTS * 2 + tail;
+		auto resident = makeOffloadTestNode(nullptr, total);
+		auto offloaded = makeOffloadTestNode(makeTestStore(), total);
+		auto split = makeEqualityTestNode(total, -1, false, true);
+		EXPECT_TRUE(resident.sEqual(offloaded));
+		EXPECT_TRUE(offloaded.sEqual(resident));
+		EXPECT_TRUE(offloaded.sEqual(split));
+		EXPECT_TRUE(split.sEqual(offloaded));
+
+		for (int changedIndex : { 0, REPO_PC_NODE_MAX_RESIDENT_POINTS - 1, total - 1 })
+		{
+			SCOPED_TRACE(changedIndex);
+			for (bool changeColour : { false, true })
+			{
+				SCOPED_TRACE(changeColour);
+				auto changed = makeEqualityTestNode(total, changedIndex, changeColour);
+				EXPECT_FALSE(offloaded.sEqual(changed));
+				EXPECT_FALSE(changed.sEqual(resident));
+			}
+		}
+	}
+}
+
+TEST(PointNodeTest, SEqualWithIncompleteResidentAttributes)
+{
+	int total = REPO_PC_NODE_MAX_RESIDENT_POINTS + 2;
+	auto resident = makeOffloadTestNode(nullptr, total);
+	auto offloaded = makeOffloadTestNode(makeTestStore(), total);
+
+	// The public setters allow incomplete tails; compare both sequences separately.
+	auto residentColours = resident.getColourAttributes();
+	auto offloadedColours = offloaded.getColourAttributes();
+	residentColours.pop_back();
+	offloadedColours.pop_back();
+	resident.setColourAttributes(residentColours);
+	offloaded.setColourAttributes(offloadedColours);
+	EXPECT_TRUE(resident.sEqual(offloaded));
+	EXPECT_TRUE(offloaded.sEqual(resident));
+
+	offloadedColours.pop_back();
+	offloaded.setColourAttributes(offloadedColours);
+	EXPECT_FALSE(resident.sEqual(offloaded));
+	EXPECT_FALSE(offloaded.sEqual(resident));
+}
+
 TEST(PointNodeTest, SEqualTest)
 {
 	PointNode point;
