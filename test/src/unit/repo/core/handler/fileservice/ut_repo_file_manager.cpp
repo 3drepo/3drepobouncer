@@ -301,6 +301,7 @@ TEST(FileManager, FileHandle)
 		// Check Ref
 		auto ref = manager->getFileRef(db, col, id);
 		EXPECT_FALSE(ref.getRefLink().empty());
+		EXPECT_EQ(ref.getFileSize(), expected.size());
 
 		// Check content
 		auto actual = manager->getFile(db, col, id);
@@ -335,6 +336,9 @@ TEST(FileManager, FileHandle)
 		// Check Ref
 		auto ref = manager->getFileRef(db, col, id);
 		EXPECT_FALSE(ref.getRefLink().empty());
+		const auto storedSize = std::filesystem::file_size(manager->getFilePath(ref));
+		EXPECT_NE(storedSize, expected.size());
+		EXPECT_EQ(ref.getFileSize(), storedSize);
 
 		// Check content
 		auto actual = manager->getFile(db, col, id, repo::core::handler::fileservice::FileManager::Encoding::Gzip);

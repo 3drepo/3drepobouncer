@@ -29,7 +29,9 @@
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/copy.hpp>
 #include <boost/interprocess/streams/bufferstream.hpp>
+#include <filesystem>
 #include <istream>
+#include <limits>
 #include <unordered_set>
 
 using namespace repo::core::handler::fileservice;
@@ -399,15 +401,20 @@ bool FileManager::turnInFileHandleForUpload(std::unique_ptr<FileHandle<IdType>> 
 
 	// Upsert the document
 	auto linkName = fileHandle->getLinkName();
-	auto size = fileHandle->getSize();
 	bool success = false;
 	if (!linkName.empty())
 	{
 		auto db = fileHandle->getDatabaseName();
 		auto col = fileHandle->getCollectionNamePrefix();
 
-		if (size > 0)
+       if (fileHandle->getSize() > 0)
 		{
+			// Need to get the actual size here because with gzip, it might be different.
+			const auto storedSize = std::filesystem::file_size(fsHandler->getFilePath(linkName));
+			if (storedSize > (std::numeric_limits<uint32_t>::max)())
+			{
+				throw repo::lib::RepoException("Stored file is too large for a file reference: " + linkName);
+			}
 			// ... Upsert here
 			success = upsertFileRef(
 				db,
@@ -415,7 +422,7 @@ bool FileManager::turnInFileHandleForUpload(std::unique_ptr<FileHandle<IdType>> 
 				fileHandle->getId(),
 				linkName,
 				fsHandler->getType(),
-				size,
+               static_cast<uint32_t>(storedSize),
 				fileHandle->getMetadata()
 			);
 		}
