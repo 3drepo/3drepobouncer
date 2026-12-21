@@ -16,6 +16,7 @@
 */
 
 #include <gtest/gtest.h>
+#include <repo/lib/repo_exception.h>
 #include <repo/manipulator/modelconvertor/import/repo_model_import_point_cloud_abstract.h>
 #include <test/src/unit/repo_test_utils.h>
 #include <test/src/unit/repo_test_matchers.h>
@@ -33,14 +34,14 @@ TEST(PointCloudImportAbstract, MainTest)
 	auto revId = repo::lib::RepoUUID::createUUID();
 	std::string project = "ChunkingTest";
 	ModelImportConfig config(revId, TESTDB, project);
-	
+
 	// Create mock importer
 	auto mockImporter = std::make_unique<TestPCImport>(config);
 
 	// Parameters for mock importer
 	int numPoints = REPO_PC_CHUNKING_MAXPOINTS * 10;
 	auto bounds = repo::lib::RepoBounds(makeRandomRepoVector(), makeRandomRepoVector());
-	
+
 	// Create test data in mock importer
 	mockImporter->createTestData(numPoints, bounds);
 
@@ -48,7 +49,7 @@ TEST(PointCloudImportAbstract, MainTest)
 	uint8_t errMsg;
 	auto handler = getHandler();
 	auto scene = mockImporter->importModel("", "", handler, errMsg);
-	
+
 	// Check scene
 	EXPECT_THAT(scene, Ne(nullptr));
 	EXPECT_THAT(errMsg, Eq(0));
@@ -93,6 +94,93 @@ TEST(PointCloudImportAbstract, MainTest)
 		revId,
 		expectedBounds,
 		AbstractPointCloudImport::calculateChunkLimit(numPoints));
+}
+
+TEST(PointCloudImportAbstract, ChunkLimitBoundaries)
+{
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(19), Eq(0));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(20), Eq(1));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(39), Eq(1));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(40), Eq(2));
+
+	const int64_t capThreshold = static_cast<int64_t>(REPO_PC_CHUNKING_MAXPOINTS) * 20;
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(capThreshold - 1), Eq(REPO_PC_CHUNKING_MAXPOINTS - 1));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(capThreshold), Eq(REPO_PC_CHUNKING_MAXPOINTS));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(capThreshold + 20), Eq(REPO_PC_CHUNKING_MAXPOINTS));
+	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(9223372036854775807LL), Eq(REPO_PC_CHUNKING_MAXPOINTS));
+}
+
+TEST(PointCloudImportAbstract, EmptyInputThrows)
+{
+	auto revId = repo::lib::RepoUUID::createUUID();
+	ModelImportConfig config(revId, TESTDB, "EmptyInput");
+	TestPCImport importer(config);
+
+	uint8_t errMsg = 0;
+	EXPECT_THROW(importer.importModel("", "", getHandler(), errMsg), repo::lib::RepoException);
+}
+
+TEST(PointCloudImportAbstract, ImportsWithAndWithoutReorientation)
+{
+	for (bool reorient : { false, true })
+	{
+		SCOPED_TRACE(reorient ? "reoriented" : "raw");
+
+		auto revId = repo::lib::RepoUUID::createUUID();
+		std::string project = reorient ? "ReorientedPoints" : "RawPoints";
+		ModelImportConfig config(revId, TESTDB, project);
+		TestPCImport importer(config, reorient);
+
+		auto inputBounds = repo::lib::RepoBounds(
+			repo::lib::RepoVector3D64(10, 20, 30),
+			repo::lib::RepoVector3D64(18, 24, 32));
+		importer.createTestData(2, inputBounds);
+
+		uint8_t errMsg = 255;
+		auto scene = std::unique_ptr<repo::core::model::RepoScene>(
+			importer.importModel("", "", getHandler(), errMsg));
+
+		ASSERT_THAT(scene, Ne(nullptr));
+		EXPECT_THAT(errMsg, Eq(0));
+		EXPECT_THAT(scene->getSceneGeometryType(), Eq(repo::core::model::RepoScene::SceneGeometryType::POINTCLOUD));
+
+		std::vector<double> expectedOffset = reorient
+			? std::vector<double>{ 10, 30, -24 }
+		: std::vector<double>{ 10, 20, 30 };
+		EXPECT_THAT(scene->getWorldOffset(), ElementsAreArray(expectedOffset));
+
+		auto sceneBounds = scene->getSceneBoundingBox();
+		EXPECT_THAT(sceneBounds.min(), Eq(repo::lib::RepoVector3D64(0, 0, 0)));
+		EXPECT_THAT(sceneBounds.max(), Eq(repo::lib::RepoVector3D64(8, 8, 8)));
+
+		const auto& input = importer.getTestData();
+		ASSERT_THAT(input.size(), Eq(2));
+
+		std::vector<repo::lib::RepoVector3D64> expectedPositions = reorient
+			? std::vector<repo::lib::RepoVector3D64>{
+			repo::lib::RepoVector3D64(0, 0, 4),
+				repo::lib::RepoVector3D64(8, 2, 0) }
+		: std::vector<repo::lib::RepoVector3D64>{
+			repo::lib::RepoVector3D64(0, 0, 0),
+			repo::lib::RepoVector3D64(8, 4, 2) };
+
+		std::vector<std::vector<float>> expectedPoints;
+		for (size_t i = 0; i < input.size(); i++)
+		{
+			GenericPoint point{};
+			point.push(repo::core::model::PointData(expectedPositions[i], input[i].colour));
+			expectedPoints.push_back(point.data);
+		}
+
+		auto importedPoints = getPointsFromDatabase(TESTDB, project, revId);
+		std::vector<std::vector<float>> actualPoints;
+		for (const auto& point : importedPoints)
+		{
+			actualPoints.push_back(point.data);
+		}
+
+		EXPECT_THAT(actualPoints, UnorderedElementsAreArray(expectedPoints));
+	}
 }
 
 TEST(PointCloudImportAbstract, ChunkLimitFormula)
