@@ -158,7 +158,7 @@ RepoRefT<IdType> RepoBSONFactory::makeRepoRef(
 	const IdType &id,
 	const RepoRef::RefType &type,
 	const std::string &link,
-	const uint32_t size,
+	const size_t size,
 	const RepoRef::Metadata &metadata)
 {
 	if (type != RepoRef::RefType::FS)
@@ -180,7 +180,7 @@ template RepoRefT<std::string> RepoBSONFactory::makeRepoRef(
 	const std::string&,
 	const RepoRef::RefType&,
 	const std::string&,
-	const uint32_t,
+	const size_t,
 	const RepoRef::Metadata&
 );
 
@@ -188,7 +188,7 @@ template RepoRefT<repo::lib::RepoUUID> RepoBSONFactory::makeRepoRef(
 	const repo::lib::RepoUUID&,
 	const RepoRef::RefType&,
 	const std::string&,
-	const uint32_t,
+	const size_t,
 	const RepoRef::Metadata&
 );
 

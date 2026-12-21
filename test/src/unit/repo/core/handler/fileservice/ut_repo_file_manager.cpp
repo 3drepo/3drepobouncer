@@ -28,7 +28,16 @@
 #include "../../../../repo_test_mock_database.h"
 #include "../../../../repo_test_utils.h"
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#endif
 
 using namespace repo::core::handler::fileservice;
 using namespace testing;
@@ -56,6 +65,73 @@ namespace {
 		MOCK_METHOD(void, upsertDocument, (const std::string&, const std::string&,
 			const repo::core::model::RepoBSON&, const bool&), (override));
 	};
+
+	template<typename IdType>
+	void testLargeFileHandle(const IdType& id)
+	{
+		constexpr uint64_t largeSize = uint64_t{1} << 32;
+		if ((std::numeric_limits<size_t>::max)() <= largeSize)
+		{
+			GTEST_SKIP() << "Large file references require a 64-bit size_t";
+		}
+
+		auto handler = std::make_shared<FileHandleTestDatabase>();
+		auto config = repo::lib::RepoConfig::fromFile(getDataPath("config/config.json"));
+		const auto fileShare = getDataPath("fileShare");
+		config.configureFS(fileShare);
+		FileManager manager(config, handler);
+		auto handle = manager.requestFileHandle("testFileManager", "fileHandleTests", id, {});
+		handle->writeData(std::vector<uint8_t>{1});
+		auto path = std::filesystem::path(fileShare) / handle->getLinkName();
+
+#ifdef _WIN32
+		// Mark the file sparse before seeking so Windows does not allocate 4 GiB of disk space.
+		HANDLE sparseFile = CreateFileW(path.c_str(), GENERIC_WRITE,
+			FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+		if (sparseFile == INVALID_HANDLE_VALUE)
+		{
+			GTEST_SKIP() << "Cannot open the test file to enable sparse allocation";
+		}
+		DWORD bytesReturned = 0;
+		const bool sparse = DeviceIoControl(sparseFile, FSCTL_SET_SPARSE, nullptr, 0,
+			nullptr, 0, &bytesReturned, nullptr) != 0;
+		CloseHandle(sparseFile);
+		if (!sparse)
+		{
+			GTEST_SKIP() << "The test filesystem does not support sparse files";
+		}
+#endif
+
+		// Extend the stored file without streaming gigabytes; hand-in must use its actual size.
+		auto* stream = handle->getFileStream();
+		stream->seekp(static_cast<std::streamoff>(largeSize));
+		stream->put('\0');
+		stream->flush();
+		ASSERT_TRUE(*stream);
+		const auto expectedSize = largeSize + 1;
+		EXPECT_CALL(*handler, upsertDocument(_, _, _, _))
+			.WillOnce([&](const std::string&, const std::string&, const repo::core::model::RepoBSON& bson, const bool&)
+			{
+				EXPECT_EQ(bson.getLongField(REPO_REF_LABEL_SIZE), static_cast<int64_t>(expectedSize));
+				repo::core::model::RepoRefT<IdType> ref(bson);
+				EXPECT_EQ(ref.getId(), id);
+				EXPECT_EQ(ref.getFileSize(), expectedSize);
+			});
+
+		EXPECT_TRUE(manager.turnInFileHandleForUpload(std::move(handle)));
+		EXPECT_TRUE(std::filesystem::exists(path));
+		std::filesystem::remove(path);
+	}
+}
+
+TEST(FileManager, LargeFileHandleWithStringId)
+{
+	testLargeFileHandle(std::string("large-file"));
+}
+
+TEST(FileManager, LargeFileHandleWithUUIDId)
+{
+	testLargeFileHandle(repo::lib::RepoUUID::createUUID());
 }
 
 TEST(FileManager, FileHandleRejectsOutputFailures)

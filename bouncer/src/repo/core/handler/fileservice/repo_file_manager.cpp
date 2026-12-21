@@ -422,22 +422,23 @@ bool FileManager::turnInFileHandleForUpload(std::unique_ptr<FileHandle<IdType>> 
 		auto db = fileHandle->getDatabaseName();
 		auto col = fileHandle->getCollectionNamePrefix();
 
-	   if (fileHandle->getSize() > 0)
+		if (fileHandle->getSize() > 0)
 		{
 			// Need to get the actual size here because with gzip, it might be different.
 			const auto storedSize = std::filesystem::file_size(fsHandler->getFilePath(linkName));
-			if (storedSize > (std::numeric_limits<uint32_t>::max)())
+			// RepoRef uses size_t in memory and a signed 64-bit BSON size on disk.
+			if (storedSize > (std::numeric_limits<size_t>::max)() ||
+				storedSize > (std::numeric_limits<int64_t>::max)())
 			{
 				throw repo::lib::RepoException("Stored file is too large for a file reference: " + linkName);
 			}
-			// ... Upsert here
 			success = upsertFileRef(
 				db,
 				col,
 				fileHandle->getId(),
 				linkName,
 				fsHandler->getType(),
-			   static_cast<uint32_t>(storedSize),
+				static_cast<size_t>(storedSize),
 				fileHandle->getMetadata()
 			);
 		}
@@ -479,7 +480,7 @@ repo::core::model::RepoRefT<std::string> FileManager::makeRefNode(
 	const std::string& id,
 	const std::string& link,
 	const repo::core::model::RepoRef::RefType& type,
-	const uint32_t& size,
+	const size_t& size,
 	const repo::core::model::RepoRef::Metadata& metadata)
 {
 	return repo::core::model::RepoBSONFactory::makeRepoRef(id, type, link, size, metadata);
@@ -489,7 +490,7 @@ repo::core::model::RepoRefT<repo::lib::RepoUUID> FileManager::makeRefNode(
 	const repo::lib::RepoUUID& id,
 	const std::string& link,
 	const repo::core::model::RepoRef::RefType& type,
-	const uint32_t& size,
+	const size_t& size,
 	const repo::core::model::RepoRef::Metadata& metadata)
 {
 	return repo::core::model::RepoBSONFactory::makeRepoRef(id, type, link, size, metadata);
@@ -502,7 +503,7 @@ bool FileManager::upsertFileRef(
 	const IdType                                 &id,
 	const std::string                            &link,
 	const repo::core::model::RepoRef::RefType    &type,
-	const uint32_t                               &size,
+	const size_t                                 &size,
 	const repo::core::model::RepoRef::Metadata   &metadata)
 {
 	try

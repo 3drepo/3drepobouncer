@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <string>
 
 #include "repo_file_handler_abstract.h"
@@ -332,14 +333,14 @@ namespace repo {
 						const repo::lib::RepoUUID& id,
 						const std::string& link,
 						const repo::core::model::RepoRef::RefType& type,
-						const uint32_t& size,
+						const size_t& size,
 						const repo::core::model::RepoRef::Metadata& metadata);
 
 					repo::core::model::RepoRefT<std::string> makeRefNode(
 						const std::string& id,
 						const std::string& link,
 						const repo::core::model::RepoRef::RefType& type,
-						const uint32_t& size,
+						const size_t& size,
 						const repo::core::model::RepoRef::Metadata& metadata);
 
 					/**
@@ -352,7 +353,7 @@ namespace repo {
 						const IdType                                 &id,
 						const std::string                            &link,
 						const repo::core::model::RepoRef::RefType    &type,
-						const uint32_t                               &size,
+						const size_t                                 &size,
 						const repo::core::model::RepoRef::Metadata   &metadata);
 
 					std::shared_ptr<AbstractDatabaseHandler> getDbHandler();
