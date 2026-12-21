@@ -57,15 +57,6 @@ namespace repo {
 					{
 					}
 
-					~FileHandle()
-					{
-						if (isFileOpen())
-						{
-							outStream.reset();
-							fileStream->close();
-						}
-					}
-
 					bool isFileOpen()
 					{
 						return fileStream->is_open();
@@ -73,15 +64,7 @@ namespace repo {
 
 					void writeData(const std::vector<uint8_t>& bin)
 					{
-						if (!isFileOpen())
-						{
-							throw repo::lib::RepoException("Writing to file " + linkName + " attempted but file stream closed unexpectedly.");
-						}
-
-						outStream->write((char*)bin.data(), bin.size());
-						outStream->flush();
-
-						size += bin.size();
+                      writeData(bin.data(), bin.size());
 					}
 
 					void writeData(const uint8_t* start, const size_t length)
@@ -91,9 +74,14 @@ namespace repo {
 							throw repo::lib::RepoException("Writing to file " + linkName + " attempted but file stream closed unexpectedly.");
 						}
 
-						outStream->write((char*)start, length);
-						outStream->flush();
-
+                     checkOutput();
+						outputFailed = true;
+						if (!outStream->write(reinterpret_cast<const char*>(start), length))
+						{
+							throw repo::lib::RepoException("Failed to write to file " + linkName);
+						}
+						flushStreams();
+						outputFailed = false;
 						size += length;
 					}
 
@@ -139,14 +127,40 @@ namespace repo {
 
 					void closeStreams()
 					{
-						// Close out stream first. This is important if gzip compression is used.
-						outStream.reset();
+                       checkOutput();
+						outputFailed = true;
+						flushStreams();
 
-						// Close the file stream
+                        // Finalize gzip explicitly so errors are not swallowed by the filter destructor.
+						outStream->reset();
+						if (!fileStream->flush())
+						{
+							throw repo::lib::RepoException("Failed to flush file " + linkName);
+						}
 						fileStream->close();
+                       if (!*fileStream)
+						{
+							throw repo::lib::RepoException("Failed to close file " + linkName);
+						}
 					}
 
 				private:
+					void checkOutput()
+					{
+						if (outputFailed || !*outStream || !*fileStream)
+						{
+							outputFailed = true;
+							throw repo::lib::RepoException("Output stream failed for file " + linkName);
+						}
+					}
+
+					void flushStreams()
+					{
+						if (!outStream->flush() || !fileStream->flush())
+						{
+							throw repo::lib::RepoException("Failed to flush file " + linkName);
+						}
+					}
 
 					repo::lib::RepoUUID fileUUID;
 					std::string linkName;
@@ -159,6 +173,7 @@ namespace repo {
 
 					std::unique_ptr<std::ofstream> fileStream;
 					std::unique_ptr<boost::iostreams::filtering_stream<boost::iostreams::output>> outStream;
+                  bool outputFailed = false;
 				};
 
 				// This class is considered thread-safe.

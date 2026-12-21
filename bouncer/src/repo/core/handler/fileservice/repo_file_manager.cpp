@@ -24,6 +24,7 @@
 #include "repo/core/model/bson/repo_bson_factory.h"
 #include "repo/core/model/bson/repo_bson_builder.h"
 #include "repo_file_handler_fs.h"
+#include <boost/iostreams/concepts.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/copy.hpp>
@@ -32,6 +33,28 @@
 #include <unordered_set>
 
 using namespace repo::core::handler::fileservice;
+
+namespace {
+	// Small adapter because Boost's filter chein expects a sink object, not just a write function.
+	// Use ofstream::write so failed writes, including during gzip finalization,
+	// set the file stream's error state instead of bypassing it via the stream buffer.
+	class CheckedFileSink : public boost::iostreams::sink {
+	public:
+		explicit CheckedFileSink(std::ofstream& stream) : stream(stream) {}
+
+		std::streamsize write(const char* data, std::streamsize size)
+		{
+			if (!stream.write(data, size))
+			{
+				throw repo::lib::RepoException("Failed to write to upload file stream");
+			}
+			return size;
+		}
+
+	private:
+		std::ofstream& stream;
+	};
+}
 
 FileManager::FileManager(
 	const repo::lib::RepoConfig& config,
@@ -349,7 +372,7 @@ std::unique_ptr<FileHandle<IdType>> FileManager::requestFileHandle(
 		}
 		break;
 	}
-	outStream->push(*fileStream);
+   outStream->push(CheckedFileSink(*fileStream), 0);
 
 	// Create File Handle object
 	return std::make_unique<FileHandle<IdType>>(
@@ -369,11 +392,10 @@ bool FileManager::turnInFileHandleForUpload(std::unique_ptr<FileHandle<IdType>> 
 {
 	if (!fileHandle->isFileOpen())
 	{
-		throw repo::lib::RepoException("FileManager::tunrInFileHandleForUpload: File was already closed");
+      throw repo::lib::RepoException("FileManager::turnInFileHandleForUpload: File was already closed");
 	}
 
 	fileHandle->closeStreams();
-
 
 	// Upsert the document
 	auto linkName = fileHandle->getLinkName();

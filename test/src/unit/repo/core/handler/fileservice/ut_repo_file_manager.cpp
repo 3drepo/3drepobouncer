@@ -25,11 +25,83 @@
 #include <repo/lib/repo_exception.h>
 #include <repo/lib/repo_utils.h>
 #include "../../../../repo_test_fileservice_info.h"
+#include "../../../../repo_test_mock_database.h"
 #include "../../../../repo_test_utils.h"
 #include <filesystem>
 
 using namespace repo::core::handler::fileservice;
 using namespace testing;
+
+namespace {
+	class FailingOutputBuffer : public std::streambuf {
+	public:
+		bool failWrite = false;
+		bool failFlush = false;
+
+	protected:
+		std::streamsize xsputn(const char*, std::streamsize count) override
+		{
+			return failWrite ? 0 : count;
+		}
+
+		int sync() override
+		{
+			return failFlush ? -1 : 0;
+		}
+	};
+
+	class FileHandleTestDatabase : public MockDatabase {
+	public:
+		MOCK_METHOD(void, upsertDocument, (const std::string&, const std::string&,
+			const repo::core::model::RepoBSON&, const bool&), (override));
+	};
+}
+
+TEST(FileManager, FileHandleRejectsOutputFailures)
+{
+	auto handler = std::make_shared<FileHandleTestDatabase>();
+	EXPECT_CALL(*handler, upsertDocument(_, _, _, _)).Times(0);
+   auto config = repo::lib::RepoConfig::fromFile(getDataPath("config/config.json"));
+	const auto fileShare = getDataPath("fileShare");
+	config.configureFS(fileShare);
+	FileManager manager(config, handler);
+	const std::vector<uint8_t> data = {1, 2, 3};
+
+	enum class Failure { Write, Flush, GzipFinalization };
+	for (auto failure : {Failure::Write, Failure::Flush, Failure::GzipFinalization})
+	{
+		SCOPED_TRACE(static_cast<int>(failure));
+		FailingOutputBuffer buffer;
+		buffer.failWrite = failure != Failure::Flush;
+		buffer.failFlush = failure == Failure::Flush;
+		auto id = repo::lib::RepoUUID::createUUID().toString();
+		auto encoding = failure == Failure::GzipFinalization ? FileManager::Encoding::Gzip : FileManager::Encoding::None;
+		auto handle = manager.requestFileHandle("testFileManager", "fileHandleTests", id, {}, encoding);
+		ASSERT_TRUE(handle->isFileOpen());
+		handle->writeData(data);
+		auto link = handle->getLinkName();
+		auto& stream = static_cast<std::ostream&>(*handle->getFileStream());
+		auto* originalBuffer = stream.rdbuf(&buffer);
+
+		if (failure != Failure::GzipFinalization)
+		{
+			if (failure == Failure::Write)
+			{
+				EXPECT_THROW(handle->writeData(data), repo::lib::RepoException);
+			}
+			else
+			{
+				EXPECT_THROW(handle->writeData(data.data(), data.size()), repo::lib::RepoException);
+			}
+			EXPECT_TRUE(handle->isFileOpen());
+			EXPECT_EQ(handle->getSize(), data.size());
+			stream.rdbuf(originalBuffer);
+		}
+
+		EXPECT_THROW(manager.turnInFileHandleForUpload(std::move(handle)), repo::lib::RepoException);
+		std::filesystem::remove(std::filesystem::path(fileShare) / link);
+	}
+}
 
 TEST(FileManager, InstantiateManager)
 {
