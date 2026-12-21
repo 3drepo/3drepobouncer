@@ -36,6 +36,8 @@ PointCloudOptimizer::PointCloudOptimizer(
 	exporter(exporter),
 	numThreads(numThreads ? numThreads : std::thread::hardware_concurrency())
 {
+	// Ensure that numthreads is always at least one
+	numThreads = std::max(1, numThreads);
 }
 
 void PointCloudOptimizer::processScene(
