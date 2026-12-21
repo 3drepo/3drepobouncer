@@ -89,7 +89,7 @@ void AbstractPointCloudImport::mergeCells(
 
 	// If the sum is under the cap, none of the children has merged cells, and we are not at
 	// the top yet, we just move this up the chain
-	if (sum < chunkLimit && !anyChildContainsMerged && treePosition.size() > 0)
+	if (sum <= chunkLimit && !anyChildContainsMerged && treePosition.size() > 0)
 	{
 		numPoints = sum;
 		cellsMergedBelow = anyChildContainsMerged;
