@@ -20,6 +20,7 @@
 #include <sstream>
 #include <gtest/gtest.h>
 #include <repo/manipulator/modelconvertor/import/repo_model_import_xyz.h>
+#include <repo/manipulator/modeloptimizer/repo_optimizer_point_cloud.h>
 #include <test/src/unit/repo_test_utils.h>
 #include <test/src/unit/repo_test_matchers.h>
 #include <test/src/unit/repo_test_point_utils.h>
@@ -355,4 +356,59 @@ TEST(PointCloudImportXYZ, WrongDelimiter)
     ModelImportConfig config = ModelImportConfig();
     XYZModelImportTestExtension importer(config);
     EXPECT_THROW(importer.loadFilePublic(writeTempXYZ("WrongDelimiter", "X,Y,Z,R,G,B\n1,2,3,4,5,6\n")), repo::lib::RepoException);
+}
+
+TEST(PointCloudImportXYZ, ImportsAndOptimizesInTargetUnits)
+{
+    using repo::lib::ModelUnits;
+    using repo::lib::RepoVector3D64;
+
+    for (const auto& [target, scale] : std::vector<std::pair<ModelUnits, double>>{
+        { ModelUnits::METRES, 0.001 },
+        { ModelUnits::MILLIMETRES, 1.0 },
+        { ModelUnits::UNKNOWN, 1.0 } })
+    {
+        SCOPED_TRACE(static_cast<int>(target));
+        auto revId = repo::lib::RepoUUID::createUUID();
+        const std::string database = "PCImportTestXYZ";
+        const std::string project = "TargetUnits";
+        ModelImportConfig config(revId, database, project);
+        config.targetUnits = target;
+        XYZModelImport importer(config);
+        auto handler = getHandler();
+        uint8_t err = 255;
+        auto path = writeTempXYZ("TargetUnits", "X Y Z\n1000 2000 3000\n9000 6000 5000\n");
+        auto scene = std::unique_ptr<repo::core::model::RepoScene>(
+            importer.importModel(path, "TargetUnits.xyz", handler, err));
+
+        ASSERT_THAT(scene, Ne(nullptr));
+        EXPECT_EQ(err, 0);
+        EXPECT_TRUE(importer.appliesUnitConversion());
+        EXPECT_EQ(importer.getUnits(), ModelUnits::MILLIMETRES);
+        EXPECT_THAT(scene->getWorldOffset(), ElementsAre(1000 * scale, 3000 * scale, -6000 * scale));
+        auto bounds = scene->getSceneBoundingBox();
+        EXPECT_THAT(bounds.min(), Eq(RepoVector3D64(0, 0, 0)));
+        EXPECT_THAT(bounds.max(), Eq(RepoVector3D64(8000 * scale, 8000 * scale, 8000 * scale)));
+
+        checkChunkCorrectness(database, project, revId, bounds, 1);
+
+        TestPCExport exporter(handler.get(), database, project, revId, scene->getWorldOffset(), bounds);
+        repo::manipulator::modeloptimizer::PointCloudOptimizer optimizer(handler.get(), &exporter, 1);
+        optimizer.processScene(database, project, revId, bounds);
+        EXPECT_TRUE(exporter.isFinalised());
+
+        std::vector<std::vector<float>> exportedPoints;
+        for (const auto& node : exporter.getExportedNodes())
+        {
+            for (const auto& point : node.pointData)
+            {
+                GenericPoint generic{};
+                generic.push(point);
+                exportedPoints.push_back(generic.data);
+            }
+        }
+        EXPECT_THAT(exportedPoints, UnorderedElementsAre(
+            std::vector<float>{ 0, 0, static_cast<float>(4000 * scale), 0, 0, 0, 1 },
+            std::vector<float>{ static_cast<float>(8000 * scale), static_cast<float>(2000 * scale), 0, 0, 0, 0, 1 }));
+    }
 }

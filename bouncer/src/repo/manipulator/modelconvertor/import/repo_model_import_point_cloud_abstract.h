@@ -60,6 +60,8 @@ namespace repo {
 				*/
 				repo::core::model::RepoScene* importModel(std::string filePath, std::string fileName, std::shared_ptr<repo::core::handler::AbstractDatabaseHandler> handler, uint8_t& errMsg);
 
+				bool appliesUnitConversion() const override { return true; }
+
 				static int64_t calculateChunkLimit(int64_t allPoints)
 				{
 					int64_t limit = allPoints / 20;
@@ -111,7 +113,7 @@ namespace repo {
 
 				void createRootNode(repo::manipulator::modelutility::RepoSceneBuilder* builder);
 
-				bool getNextPoint(repo::core::model::PointData& point, bool reorient);
+				bool getNextPoint(repo::core::model::PointData& point, bool reorient, double unitsScale);
 			};
 		} // namespace modelconvertor
 	} // namespace manipulator

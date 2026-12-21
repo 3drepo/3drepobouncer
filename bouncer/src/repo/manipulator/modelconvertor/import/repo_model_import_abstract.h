@@ -59,6 +59,9 @@ namespace repo {
 				virtual bool applyReduction() const { return true; }
 				virtual bool requireReorientation() const { return false; }
 
+				// Whether importModel converts geometry and offsets to the target units itself.
+				virtual bool appliesUnitConversion() const { return false; }
+
 				repo::lib::ModelUnits getUnits() const { return modelUnits; }
 
 			protected:

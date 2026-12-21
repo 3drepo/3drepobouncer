@@ -106,7 +106,8 @@ repo::core::model::RepoScene* ModelImportManager::ImportFromFile(
 	auto unitsScale = units::determineScaleFactor(fileUnits, targetUnits);
 	repoInfo << "File units: " << units::toUnitsString(fileUnits) << "\tTarget units: " << units::toUnitsString(targetUnits);
 
-	if (unitsScale != 1.0) {
+    // Importers that convert geometry and offsets themselves must not be scaled again.
+    if (unitsScale != 1.0 && !modelConvertor->appliesUnitConversion()) {
 		repoInfo << "Applying scaling factor of " << unitsScale << " to convert " << units::toUnitsString(fileUnits) << " to " << units::toUnitsString(targetUnits);
 		scene->applyScaleFactor(unitsScale);
 	}

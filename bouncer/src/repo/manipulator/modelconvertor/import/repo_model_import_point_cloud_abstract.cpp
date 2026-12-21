@@ -194,6 +194,10 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	// Load file
 	loadFile(filePath);
 
+// Convert each pass before computing bounds and the offset, so stored points,
+// chunk bounds and the world offset all use the target units.
+ const auto unitsScale = repo::lib::units::determineScaleFactor(modelUnits, settings.getTargetUnits());
+
 	// First pass to determine the bounding box
 	repoInfo << "POINT CLOUD IMPORT CHUNKING PASS 1 OF 3: DETERMINING BOUNDS";
 	bounds = repo::lib::RepoBounds();
@@ -201,7 +205,7 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	while (dataAvailable)
 	{
 		repo::core::model::PointData pointData;
-		dataAvailable = getNextPoint(pointData, reorientPoints);
+		dataAvailable = getNextPoint(pointData, reorientPoints, unitsScale);
 		if (dataAvailable)
 		{
 			bounds.encapsulate(pointData.position);
@@ -248,7 +252,7 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	{
 		repo::core::model::PointData pointData;
 
-		dataAvailable = getNextPoint(pointData, reorientPoints);
+        dataAvailable = getNextPoint(pointData, reorientPoints, unitsScale);
 
 		if (dataAvailable)
 		{
@@ -308,7 +312,7 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	{
 		repo::core::model::PointData pointData;
 
-		dataAvailable = getNextPoint(pointData, reorientPoints);
+        dataAvailable = getNextPoint(pointData, reorientPoints, unitsScale);
 
 		if (dataAvailable)
 		{
@@ -382,29 +386,22 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	return scene;
 }
 
-bool repo::manipulator::modelconvertor::AbstractPointCloudImport::getNextPoint(repo::core::model::PointData& point, bool reorient)
+bool repo::manipulator::modelconvertor::AbstractPointCloudImport::getNextPoint(repo::core::model::PointData& point, bool reorient, double unitsScale)
 {
+	if (!getNextPoint(point))
+		return false;
+
 	// Rotates the model by 270 degrees on the X axis
 	// This is essentially swapping the 2nd and 3rd column, negating the 2nd.
 	if (reorient)
 	{
-		if (getNextPoint(point))
-		{
-			std::vector<double> rotationMatrixRaw = { 1, 0, 0, 0,
-				0, 0, 1, 0,
-				0, -1, 0, 0,
-				0, 0, 0, 1 };
-			auto rotationMatrix = repo::lib::RepoMatrix(rotationMatrixRaw);
-			point.position = rotationMatrix * point.position;
-			return true;
-		}
-		else
-		{
-			return false;
-		}
+        std::vector<double> rotationMatrixRaw = { 1, 0, 0, 0,
+			0, 0, 1, 0,
+			0, -1, 0, 0,
+			0, 0, 0, 1 };
+		auto rotationMatrix = repo::lib::RepoMatrix(rotationMatrixRaw);
+		point.position = rotationMatrix * point.position;
 	}
-	else
-	{
-		return getNextPoint(point);
-	}
+   point.position = point.position * unitsScale;
+	return true;
 }
