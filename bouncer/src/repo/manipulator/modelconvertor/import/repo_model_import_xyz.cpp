@@ -97,7 +97,10 @@ bool repo::manipulator::modelconvertor::XYZModelImport::getNextPoint(repo::core:
 		// from_chars does not allocate, is locale independent, and does not throw
 		double value = 0;
 		const auto res = std::from_chars(first, last, value);
-		if (res.ec != std::errc())
+		
+		// A successful parse may consume only a numeric prefix, so require the
+		// entire token to be consumed as well.
+		if (res.ec != std::errc() || res.ptr != last)
 			throw repo::lib::RepoException("Failed to parse value in XYZ file: " + std::string(first, last));
 
 		// Colour values are stored as 0-255 in the file and 0-1 in the point
