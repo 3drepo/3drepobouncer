@@ -137,12 +137,30 @@ void PointNode::applyTransformation(
 {
 	if (!matrix.isIdentity())
 	{
-		boundingBox = repo::lib::RepoBounds();
+      repo::lib::RepoBounds transformedBounds;
+		std::vector<repo::lib::pointcloud::PointRegion> transformedRegions;
+		transformedRegions.reserve(offloadedRegions.size());
+		for (const auto& region : offloadedRegions)
+		{
+			auto packed = store->read(region);
+			for (auto& p : packed)
+			{
+				auto v = matrix * repo::lib::RepoVector3D((float)p.x, (float)p.y, (float)p.z);
+				p.x = v.x;
+				p.y = v.y;
+				p.z = v.z;
+				transformedBounds.encapsulate(v);
+			}
+			// Append to the store so other copies can still read the original region.
+			transformedRegions.push_back(store->write(packed));
+		}
 
 		for (auto& v : points) {
 			v = matrix * v;
-			boundingBox.encapsulate(v);
+         transformedBounds.encapsulate(v);
 		}
+       offloadedRegions.swap(transformedRegions);
+		boundingBox = transformedBounds;
 	}
 }
 

@@ -291,6 +291,39 @@ TEST(PointNodeTest, OffloadExactMultipleOfLimit)
 	EXPECT_THAT(points.size(), Eq(total));
 }
 
+TEST(PointNodeTest, CloneAndTransformOffloadedPoints)
+{
+	auto matrix = repo::lib::RepoMatrix::translate({ 10, -20, 30 });
+	// Exercise two offloaded batches, both at the exact batch boundary and with a resident tail.
+	for (int tail : { 0, 123 })
+	{
+		SCOPED_TRACE(tail);
+		int total = REPO_PC_NODE_MAX_RESIDENT_POINTS * 2 + tail;
+		auto source = makeOffloadTestNode(makeTestStore(), total);
+		auto reference = makeOffloadTestNode(nullptr, total);
+		repo::lib::RepoBounds originalBounds;
+		for (const auto& point : reference.getPoints())
+			originalBounds.encapsulate(point);
+		source.setBoundingBox(originalBounds);
+
+		auto transformed = source.cloneAndApplyTransformation(matrix);
+		// Serialising the source reloads its batches and detects any writes to shared regions.
+		PointNode serialisedSource(static_cast<RepoBSON>(source));
+		EXPECT_THAT(serialisedSource.getPoints(), Eq(reference.getPoints()));
+		EXPECT_THAT(serialisedSource.getColourAttributes(), Eq(reference.getColourAttributes()));
+		EXPECT_THAT(serialisedSource.getBoundingBox(), Eq(originalBounds));
+
+		// Use the fully resident node as the reference for the clone's serialised data and bounds.
+		reference.applyTransformation(matrix);
+		EXPECT_THAT(transformed.getNumPoints(), Eq(total));
+		EXPECT_THAT(transformed.getPoints().size(), Eq(tail));
+		PointNode serialisedTransformed(static_cast<RepoBSON>(transformed));
+		EXPECT_THAT(serialisedTransformed.getPoints(), Eq(reference.getPoints()));
+		EXPECT_THAT(serialisedTransformed.getColourAttributes(), Eq(reference.getColourAttributes()));
+		EXPECT_THAT(serialisedTransformed.getBoundingBox(), Eq(reference.getBoundingBox()));
+	}
+}
+
 TEST(PointNodeTest, SEqualTest)
 {
 	PointNode point;
