@@ -43,6 +43,7 @@ namespace repo {
 						std::string linkName,
 						IdType id,
 						repo::core::model::RepoRef::Metadata metadata,
+						std::shared_ptr<AbstractFileHandler> fileHandler,
 						std::unique_ptr<std::ofstream> fileStream,
 						std::unique_ptr<boost::iostreams::filtering_stream<boost::iostreams::output>> outStream)
 						: databaseName(databaseName), 
@@ -51,10 +52,29 @@ namespace repo {
 						linkName(linkName),
 						id(id),
 						metadata(metadata),
+						fileHandler(std::move(fileHandler)),
 						fileStream(std::move(fileStream)),
 						outStream(std::move(outStream)),
 						size(0)
 					{
+					}
+
+					~FileHandle() noexcept
+					{
+						if (!committed)
+						{
+						  // Close the filter and file before deleting, including during exception unwinding.
+							outStream.reset();
+							fileStream.reset();
+							try
+							{
+								fileHandler->deleteFile(databaseName, collectionNamePrefix, linkName);
+							}
+							catch (...)
+							{
+							   // Cleanup is best-effort; destruction must not throw.
+							}
+						}
 					}
 
 					bool isFileOpen()
@@ -64,7 +84,7 @@ namespace repo {
 
 					void writeData(const std::vector<uint8_t>& bin)
 					{
-                      writeData(bin.data(), bin.size());
+						writeData(bin.data(), bin.size());
 					}
 
 					void writeData(const uint8_t* start, const size_t length)
@@ -74,7 +94,7 @@ namespace repo {
 							throw repo::lib::RepoException("Writing to file " + linkName + " attempted but file stream closed unexpectedly.");
 						}
 
-                     checkOutput();
+						checkOutput();
 						outputFailed = true;
 						if (!outStream->write(reinterpret_cast<const char*>(start), length))
 						{
@@ -127,24 +147,31 @@ namespace repo {
 
 					void closeStreams()
 					{
-                       checkOutput();
+						checkOutput();
 						outputFailed = true;
 						flushStreams();
 
-                        // Finalize gzip explicitly so errors are not swallowed by the filter destructor.
+						// Finalize gzip explicitly so errors are not swallowed by the filter destructor.
 						outStream->reset();
 						if (!fileStream->flush())
 						{
 							throw repo::lib::RepoException("Failed to flush file " + linkName);
 						}
 						fileStream->close();
-                       if (!*fileStream)
+						if (!*fileStream)
 						{
 							throw repo::lib::RepoException("Failed to close file " + linkName);
 						}
 					}
 
 				private:
+				friend class FileManager;
+
+					void markCommitted() noexcept
+					{
+						committed = true;
+					}
+
 					void checkOutput()
 					{
 						if (outputFailed || !*outStream || !*fileStream)
@@ -171,9 +198,12 @@ namespace repo {
 					std::string databaseName;
 					std::string collectionNamePrefix;
 
+					// Keep the handler alive even if the FileManager is destroyed first.
+					std::shared_ptr<AbstractFileHandler> fileHandler;
 					std::unique_ptr<std::ofstream> fileStream;
 					std::unique_ptr<boost::iostreams::filtering_stream<boost::iostreams::output>> outStream;
-                  bool outputFailed = false;
+					bool outputFailed = false;
+					bool committed = false;
 				};
 
 				// This class is considered thread-safe.

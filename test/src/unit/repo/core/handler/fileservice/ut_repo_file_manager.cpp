@@ -28,6 +28,7 @@
 #include "../../../../repo_test_mock_database.h"
 #include "../../../../repo_test_utils.h"
 #include <filesystem>
+#include <stdexcept>
 
 using namespace repo::core::handler::fileservice;
 using namespace testing;
@@ -99,8 +100,109 @@ TEST(FileManager, FileHandleRejectsOutputFailures)
 		}
 
 		EXPECT_THROW(manager.turnInFileHandleForUpload(std::move(handle)), repo::lib::RepoException);
-		std::filesystem::remove(std::filesystem::path(fileShare) / link);
+		EXPECT_FALSE(std::filesystem::exists(std::filesystem::path(fileShare) / link));
 	}
+}
+
+TEST(FileManager, AbandonedFileHandlesRemoveFiles)
+{
+	auto handler = std::make_shared<FileHandleTestDatabase>();
+	EXPECT_CALL(*handler, upsertDocument(_, _, _, _)).Times(0);
+	auto config = repo::lib::RepoConfig::fromFile(getDataPath("config/config.json"));
+	const auto fileShare = getDataPath("fileShare");
+	config.configureFS(fileShare);
+	const std::vector<uint8_t> data = {1, 2, 3};
+
+	// Both normal scope exit and exception unwinding must remove uncommitted files.
+	for (auto encoding : {FileManager::Encoding::None, FileManager::Encoding::Gzip})
+	{
+		std::filesystem::path path;
+		{
+			FileManager manager(config, handler);
+			auto handle = manager.requestFileHandle("testFileManager", "fileHandleTests", std::string("abandoned"), {}, encoding);
+			handle->writeData(data);
+			path = std::filesystem::path(fileShare) / handle->getLinkName();
+			ASSERT_TRUE(std::filesystem::exists(path));
+		}
+		EXPECT_FALSE(std::filesystem::exists(path));
+
+		try
+		{
+			FileManager manager(config, handler);
+			auto handle = manager.requestFileHandle("testFileManager", "fileHandleTests", std::string("unwound"), {}, encoding);
+			handle->writeData(data);
+			path = std::filesystem::path(fileShare) / handle->getLinkName();
+			throw std::runtime_error("abandon upload");
+		}
+		catch (const std::runtime_error&) {}
+		EXPECT_FALSE(std::filesystem::exists(path));
+	}
+
+	// A handle must still be able to clean up after its manager is destroyed.
+	std::unique_ptr<FileHandle<std::string>> handle;
+	{
+		FileManager manager(config, handler);
+		handle = manager.requestFileHandle("testFileManager", "fileHandleTests", std::string("outlivesManager"), {});
+		handle->writeData(data);
+	}
+	auto path = std::filesystem::path(fileShare) / handle->getLinkName();
+	ASSERT_TRUE(std::filesystem::exists(path));
+	handle.reset();
+	EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST(FileManager, FileHandleCleanupDependsOnHandInResult)
+{
+	auto handler = std::make_shared<FileHandleTestDatabase>();
+	auto config = repo::lib::RepoConfig::fromFile(getDataPath("config/config.json"));
+	const auto fileShare = getDataPath("fileShare");
+	config.configureFS(fileShare);
+	FileManager manager(config, handler);
+	const std::vector<uint8_t> data = {1, 2, 3};
+
+	// A reported failure or exception removes the file; a successful upsert preserves it.
+	EXPECT_CALL(*handler, upsertDocument(_, _, _, _))
+		.WillOnce(Throw(repo::lib::RepoException("upsert failed")))
+		.WillOnce(Throw(std::runtime_error("upsert threw")))
+		.WillOnce(Return());
+
+	for (int attempt = 0; attempt < 3; ++attempt)
+	{
+		auto handle = manager.requestFileHandle("testFileManager", "fileHandleTests", std::string("handIn"), {});
+		handle->writeData(data);
+		auto path = std::filesystem::path(fileShare) / handle->getLinkName();
+		ASSERT_TRUE(std::filesystem::exists(path));
+		if (attempt == 0)
+		{
+			EXPECT_FALSE(manager.turnInFileHandleForUpload(std::move(handle)));
+		}
+		else if (attempt == 1)
+		{
+			EXPECT_THROW(manager.turnInFileHandleForUpload(std::move(handle)), std::runtime_error);
+		}
+		else
+		{
+			EXPECT_TRUE(manager.turnInFileHandleForUpload(std::move(handle)));
+		}
+		EXPECT_EQ(std::filesystem::exists(path), attempt == 2);
+		if (attempt == 2)
+		{
+			std::filesystem::remove(path);
+		}
+	}
+
+	auto emptyHandle = manager.requestFileHandle("testFileManager", "fileHandleTests", std::string("empty"), {}, FileManager::Encoding::Gzip);
+	auto emptyPath = std::filesystem::path(fileShare) / emptyHandle->getLinkName();
+	ASSERT_TRUE(std::filesystem::exists(emptyPath));
+	EXPECT_FALSE(manager.turnInFileHandleForUpload(std::move(emptyHandle)));
+	EXPECT_FALSE(std::filesystem::exists(emptyPath));
+
+	auto closedHandle = manager.requestFileHandle("testFileManager", "fileHandleTests", std::string("closed"), {});
+	closedHandle->writeData(data);
+	auto closedPath = std::filesystem::path(fileShare) / closedHandle->getLinkName();
+	closedHandle->getFileStream()->close();
+	EXPECT_THROW(manager.turnInFileHandleForUpload(std::move(closedHandle)), repo::lib::RepoException);
+	EXPECT_FALSE(std::filesystem::exists(closedPath));
 }
 
 TEST(FileManager, InstantiateManager)

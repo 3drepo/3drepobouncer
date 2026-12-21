@@ -359,10 +359,6 @@ std::unique_ptr<FileHandle<IdType>> FileManager::requestFileHandle(
 	// Create file ID that doubles as file name
 	auto fileUUID = repo::lib::RepoUUID::createUUID();
 
-	// Get file stream
-	std::string linkName;
-	auto fileStream = fsHandler->uploadFileStream(databaseName, collectionNamePrefix, fileUUID.toString(), linkName);
-
 	// Create optional filter for gzip compression
 	auto outStream = std::make_unique<boost::iostreams::filtering_stream<boost::iostreams::output>>();
 	switch (encoding)
@@ -374,19 +370,38 @@ std::unique_ptr<FileHandle<IdType>> FileManager::requestFileHandle(
 		}
 		break;
 	}
-   outStream->push(CheckedFileSink(*fileStream), 0);
 
-	// Create File Handle object
-	return std::make_unique<FileHandle<IdType>>(
-		databaseName,
-		collectionNamePrefix,
-		fileUUID,
-		linkName,
-		id,
-		metadata,
-		std::move(fileStream),
-		std::move(outStream)
-	);
+	std::string linkName;
+	std::unique_ptr<FileHandle<IdType>> handle;
+	try
+	{
+		auto fileStream = fsHandler->uploadFileStream(databaseName, collectionNamePrefix, fileUUID.toString(), linkName);
+		handle = std::make_unique<FileHandle<IdType>>(
+			databaseName,
+			collectionNamePrefix,
+			fileUUID,
+			linkName,
+			id,
+			metadata,
+			fsHandler,
+			std::move(fileStream),
+			std::move(outStream)
+		);
+	}
+	catch (...)
+	{
+	  // No handle owns the file yet, so clean up if setup or construction failed.
+		if (!linkName.empty())
+		{
+			try { fsHandler->deleteFile(databaseName, collectionNamePrefix, linkName); }
+			catch (...) {}
+		}
+		throw;
+	}
+
+   // From here, the handle also cleans up if attaching the sink throws.
+	handle->outStream->push(CheckedFileSink(*handle->fileStream), 0);
+	return handle;
 }
 
 template<typename IdType>
@@ -394,7 +409,7 @@ bool FileManager::turnInFileHandleForUpload(std::unique_ptr<FileHandle<IdType>> 
 {
 	if (!fileHandle->isFileOpen())
 	{
-      throw repo::lib::RepoException("FileManager::turnInFileHandleForUpload: File was already closed");
+	  throw repo::lib::RepoException("FileManager::turnInFileHandleForUpload: File was already closed");
 	}
 
 	fileHandle->closeStreams();
@@ -407,7 +422,7 @@ bool FileManager::turnInFileHandleForUpload(std::unique_ptr<FileHandle<IdType>> 
 		auto db = fileHandle->getDatabaseName();
 		auto col = fileHandle->getCollectionNamePrefix();
 
-       if (fileHandle->getSize() > 0)
+	   if (fileHandle->getSize() > 0)
 		{
 			// Need to get the actual size here because with gzip, it might be different.
 			const auto storedSize = std::filesystem::file_size(fsHandler->getFilePath(linkName));
@@ -422,22 +437,21 @@ bool FileManager::turnInFileHandleForUpload(std::unique_ptr<FileHandle<IdType>> 
 				fileHandle->getId(),
 				linkName,
 				fsHandler->getType(),
-               static_cast<uint32_t>(storedSize),
+			   static_cast<uint32_t>(storedSize),
 				fileHandle->getMetadata()
 			);
 		}
 		else
 		{
-			// If there was no data, we delete the empty file again
-			fsHandler->deleteFile(
-				db,
-				col,
-				linkName
-			);
 			repoWarning << "Valid file handle closed, but no data was written to it.";
 		}
 	}
 
+ if (success)
+	{
+		// Keep the file only after its database reference has been written.
+		fileHandle->markCommitted();
+	}
 	return success;
 }
 
