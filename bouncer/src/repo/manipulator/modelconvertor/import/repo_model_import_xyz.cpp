@@ -143,6 +143,11 @@ bool repo::manipulator::modelconvertor::XYZModelImport::getNextPoint(repo::core:
 		}
 	}
 
+	// A short row must not become a point with default coordinates or colours.
+	// Unknown columns also occupy schema positions and must be present.
+	if (column != schema.size())
+		throw repo::lib::RepoException("Incomplete data row in XYZ file");
+
 	return true;
 }
 

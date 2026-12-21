@@ -381,6 +381,42 @@ TEST(PointCloudImportXYZ, RejectsMalformedNumericTokens)
 	}
 }
 
+TEST(PointCloudImportXYZ, RejectsIncompleteDataRows)
+{
+	const std::vector<std::pair<std::string, std::string>> cases = {
+		{ "X Y Z", "\n" },
+		{ "X Y Z", "   \r\n" },
+		{ "X Y Z", "1 2\n" },
+		{ "X Y Z R G B", "1 2 3 4 5   \n" },
+		{ "X Y Z Intensity", "1 2 3" },
+		{ "X Y Z Foo", "1 2 3\n" },
+	};
+
+	for (const auto& [header, row] : cases)
+	{
+		SCOPED_TRACE(header + ": " + row);
+		ModelImportConfig config = ModelImportConfig();
+		XYZModelImportTestExtension importer(config);
+		importer.loadFilePublic(writeTempXYZ("IncompleteDataRow", header + "\n" + row));
+		auto point = repo::core::model::PointData();
+		EXPECT_THROW(importer.getNextPointPublic(point), repo::lib::RepoException);
+
+		// Resetting for another import pass must reject the same row again.
+		importer.resetReaderPublic();
+		EXPECT_THROW(importer.getNextPointPublic(point), repo::lib::RepoException);
+	}
+}
+
+TEST(PointCloudImportXYZ, AcceptsCompleteRowsWithExtraSpacesAndColumns)
+{
+	ModelImportConfig config = ModelImportConfig();
+	XYZModelImportTestExtension importer(config);
+	importer.loadFilePublic(writeTempXYZ("CompleteRowWithSpaces", "X Y Z Foo\n  1  2 3 ignored extra  \n"));
+	expectPoint(importer, 1, 2, 3, 0, 0, 0, 1);
+	auto point = repo::core::model::PointData();
+	EXPECT_FALSE(importer.getNextPointPublic(point));
+}
+
 TEST(PointCloudImportXYZ, AcceptsCompleteNumericTokensAndIgnoresUnknownColumns)
 {
 	ModelImportConfig config = ModelImportConfig();
