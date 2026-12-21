@@ -21,6 +21,8 @@
 
 #pragma once
 #include "repo_node_revision.h"
+#include "repo/lib/datastructure/repo_bounds.h"
+#include <optional>
 
 //------------------------------------------------------------------------------
 //
@@ -31,6 +33,8 @@
 #define REPO_NODE_REVISION_LABEL_TAG						"tag" //!< Tag
 #define REPO_NODE_REVISION_LABEL_BRANCH_MASTER			"master" //!< Master branch
 #define REPO_NODE_REVISION_LABEL_WORLD_COORD_SHIFT      "coordOffset"
+#define REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE          "geometryType"
+#define REPO_NODE_REVISION_LABEL_SCENE_BOUNDS           "sceneBounds"
 //------------------------------------------------------------------------------
 
 namespace repo {
@@ -99,12 +103,23 @@ namespace repo {
 				std::string tag;
 				std::vector<std::string> files;
 				UploadStatus status;
+				
+				// Older revisions may have neither field. Point-cloud bounds describe
+				// the import-time root cube in the shifted scene coordinate system.
+				std::optional<std::string> geometryType;
+				std::optional<repo::lib::RepoBounds> sceneBounds;
 
 			protected:
 				void deserialise(RepoBSON&);
 				void serialise(repo::core::model::RepoBSONBuilder&) const;
 
 			public:
+
+			const std::optional<std::string>& getGeometryType() const { return geometryType; }
+				void setGeometryType(const std::string& type) { geometryType = type; }
+				const std::optional<repo::lib::RepoBounds>& getSceneBounds() const { return sceneBounds; }
+				void setSceneBounds(const repo::lib::RepoBounds& bounds) { sceneBounds = bounds; }
+				void clearSceneBounds() { sceneBounds.reset(); }
 
 				/**
 				* Get the offset coordinates to translate the model

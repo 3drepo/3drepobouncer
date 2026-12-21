@@ -66,6 +66,16 @@ void ModelRevisionNode::deserialise(RepoBSON& bson)
 	{
 		tag = bson.getStringField(REPO_NODE_REVISION_LABEL_TAG);
 	}
+	// Retain these optional fields when the revision is read and later updated,
+	// such as during upload status changes.
+   if (bson.hasField(REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE))
+	{
+		geometryType = bson.getStringField(REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE);
+	}
+	if (bson.hasField(REPO_NODE_REVISION_LABEL_SCENE_BOUNDS))
+	{
+		sceneBounds = bson.getBoundsField(REPO_NODE_REVISION_LABEL_SCENE_BOUNDS);
+	}
 }
 
 void ModelRevisionNode::serialise(repo::core::model::RepoBSONBuilder& builder) const
@@ -86,6 +96,14 @@ void ModelRevisionNode::serialise(repo::core::model::RepoBSONBuilder& builder) c
 	if (!tag.empty())
 	{
 		builder.append(REPO_NODE_REVISION_LABEL_TAG, tag);
+	}
+	if (geometryType)
+	{
+		builder.append(REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE, *geometryType);
+	}
+	if (sceneBounds)
+	{
+		builder.append(REPO_NODE_REVISION_LABEL_SCENE_BOUNDS, *sceneBounds);
 	}
 	if (status != UploadStatus::COMPLETE)
 	{
@@ -108,6 +126,8 @@ bool ModelRevisionNode::sEqual(const RepoNode& other) const
 		success &= message == otherRevision->message;
 		success &= tag == otherRevision->tag;
 		success &= files == otherRevision->files;
+		success &= geometryType == otherRevision->geometryType;
+		success &= sceneBounds == otherRevision->sceneBounds;
 	}
 
 	return success;

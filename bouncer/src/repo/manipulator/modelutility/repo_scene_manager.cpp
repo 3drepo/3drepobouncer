@@ -70,7 +70,9 @@ repo::core::model::RepoScene* SceneManager::fetchScene(
 		throw repo::lib::RepoException("Failed to retrieve database handler to perform the operation");
 	}
 
-	auto scene = new repo::core::model::RepoScene();
+	// Retain ownership until loading succeeds, including if revision metadata
+	// validation throws.
+	auto scene = std::make_unique<repo::core::model::RepoScene>();
 
 	if (headRevision) {
 		repoInfo << "Fetching head " << uuid.toString() << " of " << database << "." << project;
@@ -121,7 +123,7 @@ repo::core::model::RepoScene* SceneManager::fetchScene(
 
 	scene->loadScene(handler);
 
-	return scene;
+	return scene.release();
 }
 
 void SceneManager::fetchScene(

@@ -710,6 +710,7 @@ namespace repo {
 				void setSceneGeometryType(SceneGeometryType type)
 				{
 					geometryType = type;
+					geometryTypeSet = true;
 				}
 
 				/// <summary>
@@ -838,8 +839,12 @@ namespace repo {
 				std::unordered_map<std::string, std::vector<uint8_t>> frameStates;
 				std::set<repo::lib::RepoUUID> defaultInvisible;
 
+				// A revision-only scene defaults to mesh without having loaded its type;
+				// geometryTypeSet distinguishes that default from an explicit value.
 				SceneGeometryType geometryType = SceneGeometryType::MESH; // Default to mesh
+				bool geometryTypeSet = false;
 				repo::lib::RepoBounds sceneBounds; // Only used for Point Cloud geometry Type
+				bool sceneBoundsSet = false;
 
 				/*
 				* ---------------- Scene Graph Details ----------------

@@ -553,6 +553,77 @@ TEST(RepoSceneTest, WorldOffset)
 	}
 }
 
+// Verify point-cloud metadata survives revision status updates, revision-only
+// commits and a reload, and that switching to mesh removes the old bounds.
+// Missing or uninitialised bounds must not be persisted for a point cloud.
+TEST(RepoSceneTest, SceneGeometryRevisionMetadata)
+{
+	auto handler = getHandler();
+	auto container = testing::getRandomString();
+	auto revision = repo::lib::RepoUUID::createUUID();
+	testing::makeRevisionNode(handler, TEAMSPACE, container, revision);
+
+	auto bounds = repo::lib::RepoBounds(
+		repo::lib::RepoVector3D64(0, 0, 0),
+		repo::lib::RepoVector3D64(12, 12, 12));
+	RepoScene scene(TEAMSPACE, container, revision);
+	scene.setSceneGeometryType(RepoScene::SceneGeometryType::POINTCLOUD);
+	EXPECT_THROW(scene.commit(handler), repo::lib::RepoException);
+	scene.setSceneBounds(repo::lib::RepoBounds());
+	EXPECT_THROW(scene.commit(handler), repo::lib::RepoException);
+	scene.setSceneBounds(bounds);
+	scene.commit(handler);
+	scene.updateRevisionStatus(handler.get(), ModelRevisionNode::UploadStatus::GEN_WEB_STASH);
+	scene.updateRevisionStatus(handler.get(), ModelRevisionNode::UploadStatus::COMPLETE);
+
+	auto bson = handler->findOneByUniqueID(TEAMSPACE, container + "." + REPO_COLLECTION_HISTORY, revision);
+	EXPECT_THAT(bson.getStringField(REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE), Eq("pointcloud"));
+	EXPECT_THAT(bson.getBoundsField(REPO_NODE_REVISION_LABEL_SCENE_BOUNDS), Eq(bounds));
+
+	RepoScene revisionOnly(TEAMSPACE, container, revision);
+	revisionOnly.commit(handler);
+	bson = handler->findOneByUniqueID(TEAMSPACE, container + "." + REPO_COLLECTION_HISTORY, revision);
+	EXPECT_THAT(bson.getStringField(REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE), Eq("pointcloud"));
+	EXPECT_THAT(bson.getBoundsField(REPO_NODE_REVISION_LABEL_SCENE_BOUNDS), Eq(bounds));
+
+	RepoScene loaded(TEAMSPACE, container, revision);
+	loaded.skipLoadingExtFiles();
+	loaded.loadScene(handler.get());
+	EXPECT_THAT(loaded.getSceneGeometryType(), Eq(RepoScene::SceneGeometryType::POINTCLOUD));
+	EXPECT_THAT(loaded.getSceneBoundingBox(), Eq(bounds));
+
+	loaded.setSceneGeometryType(RepoScene::SceneGeometryType::MESH);
+	loaded.commit(handler);
+	bson = handler->findOneByUniqueID(TEAMSPACE, container + "." + REPO_COLLECTION_HISTORY, revision);
+	EXPECT_THAT(bson.getStringField(REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE), Eq("mesh"));
+	EXPECT_FALSE(bson.hasField(REPO_NODE_REVISION_LABEL_SCENE_BOUNDS));
+	loaded.loadScene(handler.get());
+	EXPECT_THAT(loaded.getSceneGeometryType(), Eq(RepoScene::SceneGeometryType::MESH));
+}
+
+// Revisions without a geometry type are legacy meshes. Explicit point clouds
+// must have bounds, and unknown types must not be silently treated as meshes.
+TEST(RepoSceneTest, SceneGeometryRevisionCompatibility)
+{
+	auto handler = getHandler();
+	auto container = testing::getRandomString();
+	auto revision = repo::lib::RepoUUID::createUUID();
+	auto revisionNode = testing::makeRevisionNode(handler, TEAMSPACE, container, revision);
+	RepoScene scene(TEAMSPACE, container, revision);
+
+	scene.setSceneGeometryType(RepoScene::SceneGeometryType::POINTCLOUD);
+	scene.loadScene(handler.get());
+	EXPECT_THAT(scene.getSceneGeometryType(), Eq(RepoScene::SceneGeometryType::MESH));
+
+	revisionNode.setGeometryType("pointcloud");
+	handler->upsertDocument(TEAMSPACE, container + "." + REPO_COLLECTION_HISTORY, revisionNode, false);
+	EXPECT_THROW(scene.loadScene(handler.get()), repo::lib::RepoException);
+
+	revisionNode.setGeometryType("unknown");
+	handler->upsertDocument(TEAMSPACE, container + "." + REPO_COLLECTION_HISTORY, revisionNode, false);
+	EXPECT_THROW(scene.loadScene(handler.get()), repo::lib::RepoException);
+}
+
 TEST(RepoSceneTest, ReorientModel)
 {
 	// We should be able to update specific parts of a RepoScene, such as the root

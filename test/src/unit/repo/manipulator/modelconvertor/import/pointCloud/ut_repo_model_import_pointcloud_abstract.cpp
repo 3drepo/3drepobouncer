@@ -18,9 +18,11 @@
 #include <gtest/gtest.h>
 #include <repo/lib/repo_exception.h>
 #include <repo/manipulator/modelconvertor/import/repo_model_import_point_cloud_abstract.h>
+#include <repo/manipulator/modelutility/repo_scene_manager.h>
 #include <test/src/unit/repo_test_utils.h>
 #include <test/src/unit/repo_test_matchers.h>
 #include <test/src/unit/repo_test_point_utils.h>
+#include <test/src/unit/repo_test_revision_utils.h>
 
 using namespace repo::manipulator::modelconvertor;
 using namespace repo::test::utils::point;
@@ -109,6 +111,72 @@ TEST(PointCloudImportAbstract, ChunkLimitBoundaries)
 	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(capThreshold + 20), Eq(REPO_PC_CHUNKING_MAXPOINTS));
 	EXPECT_THAT(AbstractPointCloudImport::calculateChunkLimit(9223372036854775807LL), Eq(REPO_PC_CHUNKING_MAXPOINTS));
 }
+
+// Each test imports and commits its own point cloud, then fetches the revision
+// into a fresh scene. This separates persistence coverage from the optional
+// end-to-end asset generation check.
+class PointCloudRevisionTest : public testing::Test
+{
+protected:
+	void SetUp() override
+	{
+		handler = getHandler();
+		revision = repo::lib::RepoUUID::createUUID();
+		project = testing::getRandomString();
+		testing::makeRevisionNode(handler, TESTDB, project, revision);
+		ModelImportConfig config(revision, TESTDB, project);
+		TestPCImport importer(config);
+		importer.createTestData(2, repo::lib::RepoBounds(
+			repo::lib::RepoVector3D64(10, 20, 30),
+			repo::lib::RepoVector3D64(18, 24, 32)));
+
+		uint8_t errMsg = 255;
+		auto imported = std::unique_ptr<repo::core::model::RepoScene>(
+			importer.importModel("", "", handler, errMsg));
+		ASSERT_THAT(imported, Ne(nullptr));
+		ASSERT_THAT(errMsg, Eq(0));
+		bounds = imported->getSceneBoundingBox();
+		imported->commit(handler);
+		imported.reset();
+
+		fetched.reset(manager.fetchScene(handler.get(), TESTDB, project, revision, false, true));
+		ASSERT_THAT(fetched, Ne(nullptr));
+	}
+
+	std::shared_ptr<repo::core::handler::MongoDatabaseHandler> handler;
+	repo::lib::RepoUUID revision;
+	std::string project;
+	repo::lib::RepoBounds bounds;
+	repo::manipulator::modelutility::SceneManager manager;
+   std::unique_ptr<repo::core::model::RepoScene> fetched;
+};
+
+// The geometry type selects the optimiser; the original bounds define its octree root.
+TEST_F(PointCloudRevisionTest, RestoresGeometryAfterFetchingRevision)
+{
+	ASSERT_THAT(fetched->getSceneGeometryType(), Eq(repo::core::model::RepoScene::SceneGeometryType::POINTCLOUD));
+	EXPECT_THAT(fetched->getSceneBoundingBox(), Eq(bounds));
+}
+
+// Persistence is tested in all builds; exporting requires the optional asset generator.
+#ifdef REPO_ASSET_GENERATOR_SUPPORT
+TEST_F(PointCloudRevisionTest, GenerateAssetsAfterFetchingRevision)
+{
+	repo::manipulator::modelutility::WebBufferConfig webConfig;
+	webConfig.numThreads = 1;
+	ASSERT_TRUE(manager.generateWebViewBuffers(fetched.get(), ExportType::REPO, handler.get(), webConfig));
+	auto fileManager = handler->getFileManager();
+	auto collection = project + "." + REPO_COLLECTION_STASH_POINTCLOUDS;
+	auto hierarchy = fileManager->getFile(TESTDB, collection,
+		revision.toString() + "/" + REPO_DOCUMENT_ID_SUFFIX_PC_HIERARCHY,
+		repo::core::handler::fileservice::FileManager::Encoding::None);
+	auto octree = fileManager->getFile(TESTDB, collection,
+		revision.toString() + "/" + REPO_DOCUMENT_ID_SUFFIX_PC_OCTREE,
+		repo::core::handler::fileservice::FileManager::Encoding::None);
+	EXPECT_FALSE(hierarchy.empty());
+	EXPECT_FALSE(octree.empty());
+}
+#endif
 
 TEST(PointCloudImportAbstract, EmptyInputThrows)
 {
