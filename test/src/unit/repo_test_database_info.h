@@ -24,7 +24,7 @@
 #include <boost/filesystem.hpp>
 
 //Test Database address
-const static std::string REPO_GTEST_DBADDRESS = "mongodb";
+const static std::string REPO_GTEST_DBADDRESS = "localhost";
 const static int REPO_GTEST_DBPORT = 27017;
 const static std::string REPO_GTEST_AUTH_DATABASE = "admin";
 const static std::string REPO_GTEST_DBUSER = "testUser";
