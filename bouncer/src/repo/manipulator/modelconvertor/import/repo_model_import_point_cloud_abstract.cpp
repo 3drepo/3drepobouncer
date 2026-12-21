@@ -396,6 +396,7 @@ bool repo::manipulator::modelconvertor::AbstractPointCloudImport::getNextPoint(r
 				0, 0, 0, 1 };
 			auto rotationMatrix = repo::lib::RepoMatrix(rotationMatrixRaw);
 			point.position = rotationMatrix * point.position;
+			return true;
 		}
 		else
 		{
