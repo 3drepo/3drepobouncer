@@ -172,7 +172,7 @@ void RepoBSONBuilder::appendByteArray(std::string name, const std::vector<uint8_
 	key_owned(name);
 	bsoncxx::types::b_binary binary{
 	bsoncxx::binary_sub_type::k_binary,
-	data.size(),
+	static_cast<uint32_t>(data.size()),
 	data.data()
 	};
 	append(binary);
