@@ -235,6 +235,30 @@ TEST(PointCloudImportXYZ, PositionColourRGBAAndIntensity)
 	checkImport("PosIntensityRGBA", { "Intensity", "X", "Y", "Z", "R", "G", "B", "A" }, ExpectedColour::RGBA);
 }
 
+TEST(PointCloudImportXYZ, RejectsNonfiniteValues)
+{
+	const std::vector<std::string> tokens = { "nan", "inf", "-inf" };
+	for (const auto& token : tokens)
+	{
+		for (size_t column = 0; column < 8; ++column)
+		{
+			SCOPED_TRACE(token);
+			SCOPED_TRACE(column);
+			std::ostringstream contents;
+			contents << "X Y Z R G B A Intensity\n";
+			for (size_t i = 0; i < 8; ++i)
+				contents << (i ? " " : "") << (i == column ? token : "1");
+			contents << '\n';
+
+			ModelImportConfig config = ModelImportConfig();
+			XYZModelImportTestExtension importer(config);
+			importer.loadFilePublic(writeTempXYZ("Nonfinite", contents.str()));
+			auto point = repo::core::model::PointData();
+			EXPECT_THROW(importer.getNextPointPublic(point), repo::lib::RepoException);
+		}
+	}
+}
+
 TEST(PointCloudImportXYZ, ColumnsUnordered)
 {
 	checkImport("PosRGBAUnordered", { "B", "Y", "A", "R", "Z", "G", "X" }, ExpectedColour::RGBA);

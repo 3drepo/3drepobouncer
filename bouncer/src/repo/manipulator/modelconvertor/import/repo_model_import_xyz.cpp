@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <filesystem>
 #include <string_view>
 
@@ -98,9 +99,9 @@ bool repo::manipulator::modelconvertor::XYZModelImport::getNextPoint(repo::core:
 		double value = 0;
 		const auto res = std::from_chars(first, last, value);
 		
-		// A successful parse may consume only a numeric prefix, so require the
-		// entire token to be consumed as well.
-		if (res.ec != std::errc() || res.ptr != last)
+		// Require a complete, finite value; nonfinite coordinates cannot safely
+		// be projected onto the point cloud grid.
+		if (res.ec != std::errc() || res.ptr != last || !std::isfinite(value))
 			throw repo::lib::RepoException("Failed to parse value in XYZ file: " + std::string(first, last));
 
 		// Colour values are stored as 0-255 in the file and 0-1 in the point
