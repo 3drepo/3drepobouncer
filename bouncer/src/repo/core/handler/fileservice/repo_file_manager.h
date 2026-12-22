@@ -17,11 +17,13 @@
 
 #pragma once
 
+#include <cstddef>
 #include <string>
 
 #include "repo_file_handler_abstract.h"
 #include "repo/core/model/bson/repo_bson_ref.h"
 #include "repo/lib/repo_config.h"
+#include <boost/iostreams/filtering_stream.hpp>
 #include <set>
 #include <filesystem>
 
@@ -30,11 +32,185 @@ namespace repo {
 		namespace handler {
 			class AbstractDatabaseHandler;
 			namespace fileservice {
+
+				template<typename IdType>
+				class FileHandle {
+				public:
+
+					FileHandle(
+						std::string databaseName,
+						std::string collectionNamePrefix,
+						repo::lib::RepoUUID fileUUID,
+						std::string linkName,
+						IdType id,
+						repo::core::model::RepoRef::Metadata metadata,
+						std::shared_ptr<AbstractFileHandler> fileHandler,
+						std::unique_ptr<std::ofstream> fileStream,
+						std::unique_ptr<boost::iostreams::filtering_stream<boost::iostreams::output>> outStream)
+						: databaseName(databaseName), 
+						collectionNamePrefix(collectionNamePrefix),
+						fileUUID(fileUUID),
+						linkName(linkName),
+						id(id),
+						metadata(metadata),
+						fileHandler(std::move(fileHandler)),
+						fileStream(std::move(fileStream)),
+						outStream(std::move(outStream)),
+						size(0)
+					{
+					}
+
+					~FileHandle() noexcept
+					{
+						if (!committed)
+						{
+						  // Close the filter and file before deleting, including during exception unwinding.
+							outStream.reset();
+							fileStream.reset();
+							try
+							{
+								fileHandler->deleteFile(databaseName, collectionNamePrefix, linkName);
+							}
+							catch (...)
+							{
+							   // Cleanup is best-effort; destruction must not throw.
+							}
+						}
+					}
+
+					bool isFileOpen()
+					{
+						return fileStream->is_open();
+					}
+
+					void writeData(const std::vector<uint8_t>& bin)
+					{
+						writeData(bin.data(), bin.size());
+					}
+
+					void writeData(const uint8_t* start, const size_t length)
+					{
+						if (!isFileOpen())
+						{
+							throw repo::lib::RepoException("Writing to file " + linkName + " attempted but file stream closed unexpectedly.");
+						}
+
+						checkOutput();
+						outputFailed = true;
+						if (!outStream->write(reinterpret_cast<const char*>(start), length))
+						{
+							throw repo::lib::RepoException("Failed to write to file " + linkName);
+						}
+						flushStreams();
+						outputFailed = false;
+						size += length;
+					}
+
+					std::string getLinkName()
+					{
+						return linkName;
+					}
+
+					repo::lib::RepoUUID getFileUUID()
+					{
+						return fileUUID;
+					}
+
+					std::string getDatabaseName()
+					{
+						return databaseName;
+					}
+
+					std::string getCollectionNamePrefix()
+					{
+						return collectionNamePrefix;
+					}
+
+					IdType getId()
+					{
+						return id;
+					}
+
+					size_t getSize()
+					{
+						return size;
+					}
+
+					repo::core::model::RepoRef::Metadata getMetadata()
+					{
+						return metadata;
+					}
+
+					std::ofstream* getFileStream()
+					{
+						return fileStream.get();
+					}
+
+					void closeStreams()
+					{
+						checkOutput();
+						outputFailed = true;
+						flushStreams();
+
+						// Finalize gzip explicitly so errors are not swallowed by the filter destructor.
+						outStream->reset();
+						if (!fileStream->flush())
+						{
+							throw repo::lib::RepoException("Failed to flush file " + linkName);
+						}
+						fileStream->close();
+						if (!*fileStream)
+						{
+							throw repo::lib::RepoException("Failed to close file " + linkName);
+						}
+					}
+
+				private:
+				friend class FileManager;
+
+					void markCommitted() noexcept
+					{
+						committed = true;
+					}
+
+					void checkOutput()
+					{
+						if (outputFailed || !*outStream || !*fileStream)
+						{
+							outputFailed = true;
+							throw repo::lib::RepoException("Output stream failed for file " + linkName);
+						}
+					}
+
+					void flushStreams()
+					{
+						if (!outStream->flush() || !fileStream->flush())
+						{
+							throw repo::lib::RepoException("Failed to flush file " + linkName);
+						}
+					}
+
+					repo::lib::RepoUUID fileUUID;
+					std::string linkName;
+					IdType id;
+					size_t size;
+					repo::core::model::RepoRef::Metadata metadata;
+
+					std::string databaseName;
+					std::string collectionNamePrefix;
+
+					// Keep the handler alive even if the FileManager is destroyed first.
+					std::shared_ptr<AbstractFileHandler> fileHandler;
+					std::unique_ptr<std::ofstream> fileStream;
+					std::unique_ptr<boost::iostreams::filtering_stream<boost::iostreams::output>> outStream;
+					bool outputFailed = false;
+					bool committed = false;
+				};
+
 				// This class is considered thread-safe.
 				class FileManager
 				{
 				public:
-
 					/**
 					 * Default constructor
 					 */
@@ -130,6 +306,20 @@ namespace repo {
 						const repo::core::model::RepoRef& refNode
 					);
 
+					template<typename IdType>
+					std::unique_ptr<FileHandle<IdType>> requestFileHandle(
+						const std::string& databaseName,
+						const std::string& collectionNamePrefix,
+						const IdType& id,
+						Metadata metadata,
+						const Encoding& encoding = Encoding::None
+					);
+
+					template<typename IdType>
+					bool turnInFileHandleForUpload(
+						std::unique_ptr<FileHandle<IdType>> fileHandle
+					);
+
 				private:
 					/**
 					 * Remove ref entry for file to database.
@@ -143,14 +333,14 @@ namespace repo {
 						const repo::lib::RepoUUID& id,
 						const std::string& link,
 						const repo::core::model::RepoRef::RefType& type,
-						const uint32_t& size,
+						const size_t& size,
 						const repo::core::model::RepoRef::Metadata& metadata);
 
 					repo::core::model::RepoRefT<std::string> makeRefNode(
 						const std::string& id,
 						const std::string& link,
 						const repo::core::model::RepoRef::RefType& type,
-						const uint32_t& size,
+						const size_t& size,
 						const repo::core::model::RepoRef::Metadata& metadata);
 
 					/**
@@ -163,7 +353,7 @@ namespace repo {
 						const IdType                                 &id,
 						const std::string                            &link,
 						const repo::core::model::RepoRef::RefType    &type,
-						const uint32_t                               &size,
+						const size_t                                 &size,
 						const repo::core::model::RepoRef::Metadata   &metadata);
 
 					std::shared_ptr<AbstractDatabaseHandler> getDbHandler();

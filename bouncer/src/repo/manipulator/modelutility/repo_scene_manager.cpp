@@ -20,10 +20,12 @@
 #include "repo/core/model/bson/repo_bson_teamspace.h"
 #include "../../error_codes.h"
 #include "../modeloptimizer/repo_optimizer_multipart.h"
+#include "../modeloptimizer/repo_optimizer_point_cloud.h"
 #include "../modelutility/repo_maker_selection_tree.h"
 
 #ifdef REPO_ASSET_GENERATOR_SUPPORT
 #include <submodules/asset_generator/src/repo_model_export_repobundle.h>
+#include <submodules/asset_generator/src/repo_model_export_point_cloud.h>
 #endif
 
 using namespace repo::lib;
@@ -68,7 +70,9 @@ repo::core::model::RepoScene* SceneManager::fetchScene(
 		throw repo::lib::RepoException("Failed to retrieve database handler to perform the operation");
 	}
 
-	auto scene = new repo::core::model::RepoScene();
+	// Retain ownership until loading succeeds, including if revision metadata
+	// validation throws.
+	auto scene = std::make_unique<repo::core::model::RepoScene>();
 
 	if (headRevision) {
 		repoInfo << "Fetching head " << uuid.toString() << " of " << database << "." << project;
@@ -119,7 +123,7 @@ repo::core::model::RepoScene* SceneManager::fetchScene(
 
 	scene->loadScene(handler);
 
-	return scene;
+	return scene.release();
 }
 
 void SceneManager::fetchScene(
@@ -161,36 +165,85 @@ bool SceneManager::generateWebViewBuffers(
 			worldOffset = std::vector<double>({ 0, 0, 0 });
 		}
 
-		// Initialise exporter		
-		std::unique_ptr<repo::manipulator::modelconvertor::AbstractModelExport> exporter = nullptr;
-
-		switch (exType)
+		switch (scene->getSceneGeometryType())
 		{
-		case repo::manipulator::modelconvertor::ExportType::REPO:
-#ifdef REPO_ASSET_GENERATOR_SUPPORT
-			exporter = std::make_unique<repo::manipulator::modelconvertor::RepoBundleExport>(
-				handler,
-				database,
-				collection,
-				revId,
-				worldOffset
+		case repo::core::model::RepoScene::SceneGeometryType::MESH:
+		{
+			// Initialise exporter
+			std::unique_ptr<repo::manipulator::modelconvertor::AbstractModelExport> exporter = nullptr;
+
+			switch (exType)
+			{
+				case repo::manipulator::modelconvertor::ExportType::REPO:
+	#ifdef REPO_ASSET_GENERATOR_SUPPORT
+					exporter = std::make_unique<repo::manipulator::modelconvertor::RepoBundleExport>(
+						handler,
+						database,
+						collection,
+						revId,
+						worldOffset
+					);
+	#else
+					repoError << "Bouncer must be built with REPO_ASSET_GENERATOR_SUPPORT ON in order to generate Repo Bundles.";
+					return false;
+	#endif // REPO_ASSETGENERATOR
+					break;
+				default:
+					repoError << "Unknown export type with enum:  " << (uint16_t)exType;
+					return false;
+			}
+
+			repo::manipulator::modeloptimizer::MultipartOptimizer mpOpt(handler, exporter.get(), config.splitByFloor);
+			mpOpt.processScene(
+				scene->getDatabaseName(),
+				scene->getProjectName(),
+				scene->getRevisionID()
 			);
-#else
-			repoError << "Bouncer must be built with REPO_ASSET_GENERATOR_SUPPORT ON in order to generate Repo Bundles.";
-			return false;
-#endif // REPO_ASSETGENERATOR
 			break;
+		}
+		case repo::core::model::RepoScene::SceneGeometryType::POINTCLOUD:
+		{
+			// Initialise exporter
+			std::unique_ptr<repo::manipulator::modelconvertor::AbstractPointCloudExport> exporter = nullptr;
+
+			switch (exType)
+			{
+			case repo::manipulator::modelconvertor::ExportType::REPO:
+#ifdef REPO_ASSET_GENERATOR_SUPPORT
+			{
+				auto cloudBounds = scene->getSceneBoundingBox();
+				exporter = std::make_unique <repo::manipulator::modelconvertor::RepoPointCloudExport>(
+					handler,
+					database,
+					collection,
+					revId,
+					worldOffset,
+					cloudBounds);
+			}
+#else
+					repoError << "Bouncer must be built with REPO_ASSET_GENERATOR_SUPPORT ON in order to generate Repo Bundles.";
+					return false;
+#endif // REPO_ASSETGENERATOR
+					break;
+				default:
+					repoError << "Unknown export type with enum:  " << (uint16_t)exType;
+					return false;
+			}
+
+			auto cloudBounds = scene->getSceneBoundingBox();
+			repo::manipulator::modeloptimizer::PointCloudOptimizer pcOpt(handler, exporter.get(), config.numThreads);
+			pcOpt.processScene(
+				scene->getDatabaseName(),
+				scene->getProjectName(),
+				scene->getRevisionID(),
+				cloudBounds
+			);
+			break;
+		}
 		default:
-			repoError << "Unknown export type with enum:  " << (uint16_t)exType;
+			repoError << "Unknown Scene Geometry Type";
 			return false;
 		}
-
-		repo::manipulator::modeloptimizer::MultipartOptimizer mpOpt(handler, exporter.get(), config.splitByFloor);
-		mpOpt.processScene(
-			scene->getDatabaseName(),
-			scene->getProjectName(),
-			scene->getRevisionID()
-		);
 
 		return true;
 	}

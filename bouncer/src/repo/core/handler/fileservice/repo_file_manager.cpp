@@ -24,14 +24,39 @@
 #include "repo/core/model/bson/repo_bson_factory.h"
 #include "repo/core/model/bson/repo_bson_builder.h"
 #include "repo_file_handler_fs.h"
+#include <boost/iostreams/concepts.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/copy.hpp>
 #include <boost/interprocess/streams/bufferstream.hpp>
+#include <filesystem>
 #include <istream>
+#include <limits>
 #include <unordered_set>
 
 using namespace repo::core::handler::fileservice;
+
+namespace {
+	// Small adapter because Boost's filter chein expects a sink object, not just a write function.
+	// Use ofstream::write so failed writes, including during gzip finalization,
+	// set the file stream's error state instead of bypassing it via the stream buffer.
+	class CheckedFileSink : public boost::iostreams::sink {
+	public:
+		explicit CheckedFileSink(std::ofstream& stream) : stream(stream) {}
+
+		std::streamsize write(const char* data, std::streamsize size)
+		{
+			if (!stream.write(data, size))
+			{
+				throw repo::lib::RepoException("Failed to write to upload file stream");
+			}
+			return size;
+		}
+
+	private:
+		std::ofstream& stream;
+	};
+}
 
 FileManager::FileManager(
 	const repo::lib::RepoConfig& config,
@@ -323,6 +348,114 @@ std::string FileManager::getFilePath(
 	throw repo::lib::RepoException("Unsupported RepoRef type: " + repo::core::model::RepoRef::convertTypeAsString(ref.getType()));
 }
 
+template<typename IdType>
+std::unique_ptr<FileHandle<IdType>> FileManager::requestFileHandle(
+	const std::string& databaseName,
+	const std::string& collectionNamePrefix,
+	const IdType& id,
+	Metadata metadata,
+	const Encoding& encoding)
+{
+	// Create file ID that doubles as file name
+	auto fileUUID = repo::lib::RepoUUID::createUUID();
+
+	// Create optional filter for gzip compression
+	auto outStream = std::make_unique<boost::iostreams::filtering_stream<boost::iostreams::output>>();
+	switch (encoding)
+	{
+		case FileManager::Encoding::Gzip:
+		{
+			outStream->push(boost::iostreams::gzip_compressor());
+			metadata["encoding"] = std::string("gzip");
+		}
+		break;
+	}
+
+	std::string linkName;
+	std::unique_ptr<FileHandle<IdType>> handle;
+	try
+	{
+		auto fileStream = fsHandler->uploadFileStream(databaseName, collectionNamePrefix, fileUUID.toString(), linkName);
+		handle = std::make_unique<FileHandle<IdType>>(
+			databaseName,
+			collectionNamePrefix,
+			fileUUID,
+			linkName,
+			id,
+			metadata,
+			fsHandler,
+			std::move(fileStream),
+			std::move(outStream)
+		);
+	}
+	catch (...)
+	{
+	  // No handle owns the file yet, so clean up if setup or construction failed.
+		if (!linkName.empty())
+		{
+			try { fsHandler->deleteFile(databaseName, collectionNamePrefix, linkName); }
+			catch (...) {}
+		}
+		throw;
+	}
+
+   // From here, the handle also cleans up if attaching the sink throws.
+	handle->outStream->push(CheckedFileSink(*handle->fileStream), 0);
+	return handle;
+}
+
+template<typename IdType>
+bool FileManager::turnInFileHandleForUpload(std::unique_ptr<FileHandle<IdType>> fileHandle)
+{
+	if (!fileHandle->isFileOpen())
+	{
+	  throw repo::lib::RepoException("FileManager::turnInFileHandleForUpload: File was already closed");
+	}
+
+	fileHandle->closeStreams();
+
+	// Upsert the document
+	auto linkName = fileHandle->getLinkName();
+	bool success = false;
+	if (!linkName.empty())
+	{
+		auto db = fileHandle->getDatabaseName();
+		auto col = fileHandle->getCollectionNamePrefix();
+
+		if (fileHandle->getSize() > 0)
+		{
+			// Need to get the actual size here because with gzip, it might be different.
+			const auto storedSize = std::filesystem::file_size(fsHandler->getFilePath(linkName));
+			// RepoRef uses size_t in memory and a signed 64-bit BSON size on disk.
+			if (storedSize > (std::numeric_limits<size_t>::max)() ||
+				storedSize > (std::numeric_limits<int64_t>::max)())
+			{
+				throw repo::lib::RepoException("Stored file is too large for a file reference: " + linkName);
+			}
+			success = upsertFileRef(
+				db,
+				col,
+				fileHandle->getId(),
+				linkName,
+				fsHandler->getType(),
+				static_cast<size_t>(storedSize),
+				fileHandle->getMetadata()
+			);
+		}
+		else
+		{
+			repoWarning << "Valid file handle closed, but no data was written to it.";
+		}
+	}
+
+ if (success)
+	{
+		// Keep the file only after its database reference has been written.
+		fileHandle->markCommitted();
+	}
+	return success;
+}
+
 bool FileManager::dropFileRef(
 	const repo::core::model::RepoBSON            bson,
 	const std::string                            &databaseName,
@@ -347,7 +480,7 @@ repo::core::model::RepoRefT<std::string> FileManager::makeRefNode(
 	const std::string& id,
 	const std::string& link,
 	const repo::core::model::RepoRef::RefType& type,
-	const uint32_t& size,
+	const size_t& size,
 	const repo::core::model::RepoRef::Metadata& metadata)
 {
 	return repo::core::model::RepoBSONFactory::makeRepoRef(id, type, link, size, metadata);
@@ -357,7 +490,7 @@ repo::core::model::RepoRefT<repo::lib::RepoUUID> FileManager::makeRefNode(
 	const repo::lib::RepoUUID& id,
 	const std::string& link,
 	const repo::core::model::RepoRef::RefType& type,
-	const uint32_t& size,
+	const size_t& size,
 	const repo::core::model::RepoRef::Metadata& metadata)
 {
 	return repo::core::model::RepoBSONFactory::makeRepoRef(id, type, link, size, metadata);
@@ -370,7 +503,7 @@ bool FileManager::upsertFileRef(
 	const IdType                                 &id,
 	const std::string                            &link,
 	const repo::core::model::RepoRef::RefType    &type,
-	const uint32_t                               &size,
+	const size_t                                 &size,
 	const repo::core::model::RepoRef::Metadata   &metadata)
 {
 	try
@@ -404,3 +537,23 @@ template bool FileManager::uploadFileAndCommit<repo::lib::RepoUUID>(
 	const std::vector<uint8_t>&,
 	const Metadata&,
 	const Encoding&);
+
+template std::unique_ptr<FileHandle<std::string>> FileManager::requestFileHandle<std::string>(
+	const std::string&,
+	const std::string&,
+	const std::string&,
+	Metadata,
+	const Encoding&);
+
+template std::unique_ptr<FileHandle<repo::lib::RepoUUID>> FileManager::requestFileHandle<repo::lib::RepoUUID>(
+	const std::string&,
+	const std::string&,
+	const repo::lib::RepoUUID&,
+	Metadata,
+	const Encoding&);
+
+template bool FileManager::turnInFileHandleForUpload(
+	std::unique_ptr<FileHandle<std::string>>);
+
+template bool FileManager::turnInFileHandleForUpload(
+	std::unique_ptr<FileHandle<repo::lib::RepoUUID>>);

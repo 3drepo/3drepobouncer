@@ -25,6 +25,7 @@
 #include <boost/range/algorithm/copy.hpp>
 #include <fstream>
 #include <algorithm>
+#include <cmath>
 
 #include <repo_log.h>
 #include "repo/error_codes.h"
@@ -35,6 +36,9 @@
 #include "repo/core/handler/database/repo_query.h"
 
 using namespace repo::core::model;
+
+static constexpr const char* MESH_GEOMETRY_TYPE = "mesh";
+static constexpr const char* POINT_CLOUD_GEOMETRY_TYPE = "pointcloud";
 
 const std::vector<std::string> RepoScene::collectionsInProject = {
 	"scene",
@@ -387,6 +391,16 @@ bool RepoScene::isMissingNodes() const {
 	return status & REPO_SCENE_ENTITIES_BIT;
 }
 
+void repo::core::model::RepoScene::setSceneBounds(repo::lib::RepoBounds bounds)
+{
+	// Note: this is currently only used for the point cloud geometry type since it is calculated on import.
+	// The mesh importers are currently NOT setting this member since it is not used later in the optimisation
+	// for them.
+
+	sceneBounds = bounds;
+	sceneBoundsSet = true;
+}
+
 bool RepoScene::addNodeToScene(
 	const GraphType &gType,
 	const RepoNodeSet nodes,
@@ -572,13 +586,41 @@ void RepoScene::commit(
 {
 	auto handlerPtr = handler.get();
 
+	// A revision-only scene may still have the default mesh type because it was
+	// never loaded. Preserve existing metadata unless the scene's type is known
+	// or it contains an imported graph.
 	auto revNode = getRevisionNode(handlerPtr);
+	const bool updateGeometry = geometryTypeSet || graph.rootNode || !revNode.getGeometryType();
+	const bool removeSceneBounds = updateGeometry && geometryType == SceneGeometryType::MESH && revNode.getSceneBounds().has_value();
+	if (updateGeometry)
+	{
+		switch (geometryType)
+		{
+		case SceneGeometryType::MESH:
+			revNode.setGeometryType(MESH_GEOMETRY_TYPE);
+			revNode.clearSceneBounds();
+			break;
+		case SceneGeometryType::POINTCLOUD:
+			revNode.setGeometryType(POINT_CLOUD_GEOMETRY_TYPE);
+			revNode.setSceneBounds(getSceneBoundingBox());
+			break;
+		default:
+			throw repo::lib::RepoException("Cannot commit an unknown scene geometry type");
+		}
+	}
 	revNode.updateStatus(repo::core::model::ModelRevisionNode::UploadStatus::GEN_DEFAULT);
 	if (this->worldOffset.size()) {
 		revNode.setCoordOffset(this->worldOffset);
 	}
 	updateRevisionNode(handlerPtr, revNode);
-	
+	if (removeSceneBounds)
+	{
+		// The revision update uses $set, so an omitted old bounds field must be
+		// removed explicitly when a revision is committed as a mesh.
+		handlerPtr->updateDocument(teamspace, container + "." + REPO_COLLECTION_HISTORY,
+			core::handler::database::query::RemoveField(revision, REPO_NODE_REVISION_LABEL_SCENE_BOUNDS));
+	}
+
 	commitSceneChanges(handlerPtr);
 
 	//Succeed in commiting everything.
@@ -708,6 +750,7 @@ RepoScene::getChildrenAsNodes(
 {
 	std::vector<RepoNode*> children;
 	const repoGraphInstance &g = GraphType::OPTIMIZED == gType ? stashGraph : graph;
+	repoInfo << "Parent To Children" << g.parentToChildren.size();
 	auto it = g.parentToChildren.find(parent);
 	return it != g.parentToChildren.end() ? it->second : std::vector<RepoNode*>();
 }
@@ -785,51 +828,20 @@ std::vector<RepoNode*> RepoScene::getParentNodesFiltered(
 
 repo::lib::RepoBounds RepoScene::getSceneBoundingBox() const
 {
-	repo::lib::RepoBounds bbox;
-	GraphType gType = stashGraph.rootNode ? GraphType::OPTIMIZED : GraphType::DEFAULT;
-
-	std::vector<float> identity = {
-		1, 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, 1, 0,
-		0, 0, 0, 1,
-	};
-
-	getSceneBoundingBoxInternal(gType, gType == GraphType::OPTIMIZED ? stashGraph.rootNode : graph.rootNode, identity, bbox);
-	return bbox;
-}
-
-void RepoScene::getSceneBoundingBoxInternal(
-	const GraphType& gType,
-	const RepoNode* node,
-	const repo::lib::RepoMatrix& mat,
-	repo::lib::RepoBounds& bbox) const
-{
-	if (!node) {
-		throw repo::lib::RepoSceneProcessingException("Cannot calculate bounding box of a null node");
-	}
-	switch (node->getTypeAsEnum())
+	// Point-cloud exporters require the original root bounds; do not silently
+	// process a missing or invalid box as if it were usable.
+	if (geometryType == SceneGeometryType::POINTCLOUD)
 	{
-	case NodeType::TRANSFORMATION:
+		const auto& min = sceneBounds.min();
+		const auto& max = sceneBounds.max();
+		if (!sceneBoundsSet || !std::isfinite(min.x) || !std::isfinite(min.y) || !std::isfinite(min.z)
+			|| !std::isfinite(max.x) || !std::isfinite(max.y) || !std::isfinite(max.z)
+			|| min.x > max.x || min.y > max.y || min.z > max.z)
 		{
-			const TransformationNode* trans = dynamic_cast<const TransformationNode*>(node);
-			auto matTransformed = mat * trans->getTransMatrix();
-
-			for (const auto& child : getChildrenAsNodes(gType, trans->getSharedID()))
-			{
-				getSceneBoundingBoxInternal(gType, child, matTransformed, bbox);
-			}
-			break;
-		}
-	case NodeType::MESH:
-		{
-			const MeshNode* mesh = dynamic_cast<const MeshNode*>(node);
-			auto newmBBox = mesh->getBoundingBox();
-			MeshNode::transformBoundingBox(newmBBox, mat);
-			bbox.encapsulate(newmBBox);
-			break;
+			throw repo::lib::RepoException("Point cloud scene bounds are missing or invalid");
 		}
 	}
+	return sceneBounds;
 }
 
 std::set<repo::lib::RepoUUID> RepoScene::getAllSharedIDs(
@@ -887,6 +899,33 @@ void RepoScene::loadScene(
 
 	if (!revision) {
 		throw repo::lib::RepoException("Cannot load empty revision");
+	}
+
+	// Revisions predating point clouds have no geometry type and are meshes.
+	// For point clouds, restore the stored root cube rather than deriving bounds
+	// from occupied chunks, which may not cover the whole cube.
+	auto revisionBson = handler->findOneByUniqueID(teamspace, container + "." + REPO_COLLECTION_HISTORY, revision);
+	geometryType = SceneGeometryType::MESH;
+	geometryTypeSet = true;
+	sceneBounds = repo::lib::RepoBounds();
+	sceneBoundsSet = false;
+	if (revisionBson.hasField(REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE))
+	{
+		auto type = revisionBson.getStringField(REPO_NODE_REVISION_LABEL_GEOMETRY_TYPE);
+		if (type == POINT_CLOUD_GEOMETRY_TYPE)
+		{
+			geometryType = SceneGeometryType::POINTCLOUD;
+			if (!revisionBson.hasField(REPO_NODE_REVISION_LABEL_SCENE_BOUNDS))
+			{
+				throw repo::lib::RepoException("Point cloud revision is missing scene bounds");
+			}
+			setSceneBounds(revisionBson.getBoundsField(REPO_NODE_REVISION_LABEL_SCENE_BOUNDS));
+			getSceneBoundingBox();
+		}
+		else if (type != MESH_GEOMETRY_TYPE)
+		{
+			throw repo::lib::RepoException("Unknown scene geometry type: " + type);
+		}
 	}
 
 	std::vector<RepoBSON> nodes = handler->findAllByCriteria(

@@ -112,6 +112,19 @@ std::string testing::SceneUtils::getContainerName()
 	return scene->getProjectName();
 }
 
+repo::lib::RepoBounds SceneUtils::getSceneBoundingBox()
+{
+	repo::lib::RepoBounds bounds;
+	for (auto m : scene->getAllMeshes(repo::core::model::RepoScene::GraphType::DEFAULT))
+	{
+		auto mesh = dynamic_cast<repo::core::model::MeshNode*>(m);
+		auto meshBounds = mesh->getBoundingBox();
+		repo::core::model::MeshNode::transformBoundingBox(meshBounds, getWorldTransform(m));
+		bounds.encapsulate(meshBounds);
+	}
+	return bounds;
+}
+
 bool SceneUtils::isPopulated()
 {
 	return scene->getAllMeshes(repo::core::model::RepoScene::GraphType::DEFAULT).size() > 0;

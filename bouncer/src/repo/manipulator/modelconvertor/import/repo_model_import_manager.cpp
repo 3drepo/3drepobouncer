@@ -23,6 +23,7 @@
 #include "repo_model_import_3drepo.h"
 #include "repo_model_import_oda.h"
 #include "repo_model_import_synchro.h"
+#include "repo_model_import_xyz.h"
 #include "repo/lib/repo_units.h"
 #include <repo/core/handler/repo_database_handler_abstract.h>
 #include <repo/core/handler/database/repo_query.h>
@@ -105,7 +106,8 @@ repo::core::model::RepoScene* ModelImportManager::ImportFromFile(
 	auto unitsScale = units::determineScaleFactor(fileUnits, targetUnits);
 	repoInfo << "File units: " << units::toUnitsString(fileUnits) << "\tTarget units: " << units::toUnitsString(targetUnits);
 
-	if (unitsScale != 1.0) {
+    // Importers that convert geometry and offsets themselves must not be scaled again.
+    if (unitsScale != 1.0 && !modelConvertor->appliesUnitConversion()) {
 		repoInfo << "Applying scaling factor of " << unitsScale << " to convert " << units::toUnitsString(fileUnits) << " to " << units::toUnitsString(targetUnits);
 		scene->applyScaleFactor(unitsScale);
 	}
@@ -150,6 +152,8 @@ std::shared_ptr<AbstractModelImport> ModelImportManager::chooseModelConvertor(
 		modelConvertor = std::shared_ptr<AbstractModelImport>(new repo::manipulator::modelconvertor::RepoModelImport(config));
 	else if (fileExt == ".SPM")
 		modelConvertor = std::shared_ptr<AbstractModelImport>(new repo::manipulator::modelconvertor::SynchroModelImport(config));
+	else if (fileExt == ".XYZ")
+		modelConvertor = std::shared_ptr<AbstractModelImport>(new repo::manipulator::modelconvertor::XYZModelImport(config));
 
 	return modelConvertor;
 }

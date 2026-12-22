@@ -61,6 +61,33 @@ repo::lib::RepoVector3D64 testing::makeRandomRepoVector64()
 	return v;
 }
 
+repo::lib::RepoVector3D64 testing::makeRandomRepoVector(repo::lib::RepoBounds bounds)
+{
+	auto min = bounds.min();
+	auto max = bounds.max();
+	auto dims = bounds.max() - bounds.min();
+	
+	repo::lib::RepoVector3D64 v;
+	v.x = ((double)rand()) / (double)(RAND_MAX);
+	v.y = ((double)rand()) / (double)(RAND_MAX);
+	v.z = ((double)rand()) / (double)(RAND_MAX);
+
+	v = min + v * dims;
+
+	return v;
+}
+
+repo::lib::repo_color4d_t testing::makeRandomRepoColour()
+{
+	repo::lib::repo_color4d_t c;
+	c.r = (double)rand() / (double)RAND_MAX;
+	c.g = (double)rand() / (double)RAND_MAX;
+	c.b = (double)rand() / (double)RAND_MAX;
+	c.a = (double)rand() / (double)RAND_MAX;
+
+	return c;
+}
+
 std::vector<uint8_t> testing::makeRandomBinary(size_t size)
 {
 	std::vector<uint8_t> bin;

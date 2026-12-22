@@ -157,6 +157,12 @@ namespace testing {
 		std::string getTeamspaceName();
 		std::string getContainerName();
 
+		/*
+		* Calculates the bounds of the scene from the mesh nodes in the default graph,
+		* in scene (not project) coordinates.
+		*/
+		repo::lib::RepoBounds getSceneBoundingBox();
+
 		bool isPopulated();
 	};
 

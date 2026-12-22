@@ -202,6 +202,7 @@ uint32_t RepoManipulator::processModelRevision(
 
 	repo::manipulator::modelutility::WebBufferConfig webBufferConfig;
 	webBufferConfig.splitByFloor = config.splitByFloor;
+	webBufferConfig.numThreads = config.getNumThreads();
 
 	commitScene({}, scene, webBufferConfig);
 

@@ -98,6 +98,10 @@ namespace testing {
 	tm getRandomTm();
 
 	repo::lib::RepoVector3D makeRandomRepoVector();
+	
+	repo::lib::RepoVector3D64 makeRandomRepoVector(repo::lib::RepoBounds bounds);
+
+	repo::lib::repo_color4d_t makeRandomRepoColour();
 
 	repo::lib::RepoVector3D64 makeRandomRepoVector64();
 

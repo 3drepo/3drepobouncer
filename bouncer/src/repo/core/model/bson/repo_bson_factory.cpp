@@ -158,7 +158,7 @@ RepoRefT<IdType> RepoBSONFactory::makeRepoRef(
 	const IdType &id,
 	const RepoRef::RefType &type,
 	const std::string &link,
-	const uint32_t size,
+	const size_t size,
 	const RepoRef::Metadata &metadata)
 {
 	if (type != RepoRef::RefType::FS)
@@ -180,7 +180,7 @@ template RepoRefT<std::string> RepoBSONFactory::makeRepoRef(
 	const std::string&,
 	const RepoRef::RefType&,
 	const std::string&,
-	const uint32_t,
+	const size_t,
 	const RepoRef::Metadata&
 );
 
@@ -188,7 +188,7 @@ template RepoRefT<repo::lib::RepoUUID> RepoBSONFactory::makeRepoRef(
 	const repo::lib::RepoUUID&,
 	const RepoRef::RefType&,
 	const std::string&,
-	const uint32_t,
+	const size_t,
 	const RepoRef::Metadata&
 );
 
@@ -298,6 +298,35 @@ TransformationNode RepoBSONFactory::makeTransformationNode(
 	node.changeName(name, true);
 	node.addParents(parents);
 	node.setTransformation(transMatrix);
+	return node;
+}
+
+PointNode repo::core::model::RepoBSONFactory::makePointNode(
+	const std::vector<repo::lib::RepoVector3D>& points,
+	const std::vector<repo::lib::repo_color4d_t>& colours,
+	const repo::lib::RepoBounds& boundingBox,
+	const std::vector<uint8_t>& treePosition,
+	const std::string& name,
+	const std::vector<repo::lib::RepoUUID>& parents)
+{
+	PointNode node = makePointNode(
+		boundingBox,
+		treePosition,
+		name,
+		parents);
+	node.setPoints(points);
+	node.setColourAttributes(colours);
+	return node;
+}
+
+PointNode repo::core::model::RepoBSONFactory::makePointNode(const repo::lib::RepoBounds& boundingBox, const std::vector<uint8_t>& treePosition, const std::string& name, const std::vector<repo::lib::RepoUUID>& parents)
+{
+	PointNode node;
+	node.setSharedID(repo::lib::RepoUUID::createUUID());
+	node.setBoundingBox(boundingBox);
+	node.setTreePosition(treePosition);
+	node.changeName(name, true);
+	node.addParents(parents);
 	return node;
 }
 
