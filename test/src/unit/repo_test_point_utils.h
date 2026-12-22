@@ -118,6 +118,11 @@ namespace repo {
 							repo::lib::RepoBounds bounds
 						);
 
+						void createTestData(
+							std::vector<repo::core::model::PointData> testPoints,
+							repo::lib::RepoVector3D64 worldOffset
+						);
+
 						const std::vector<repo::core::model::PointData>& getTestData()
 						{
 							return points;

@@ -23,6 +23,7 @@
 #include <test/src/unit/repo_test_matchers.h>
 #include <test/src/unit/repo_test_point_utils.h>
 #include <test/src/unit/repo_test_revision_utils.h>
+#include <map>
 
 using namespace repo::manipulator::modelconvertor;
 using namespace repo::test::utils::point;
@@ -40,20 +41,49 @@ TEST(PointCloudImportAbstract, MainTest)
 	// Create mock importer
 	auto mockImporter = std::make_unique<TestPCImport>(config);
 
-	// Parameters for mock importer
-	int numPoints = REPO_PC_CHUNKING_MAXPOINTS * 10;
-	auto bounds = repo::lib::RepoBounds(makeRandomRepoVector(), makeRandomRepoVector());
+ const int numPoints = 2000;
+	auto bounds = repo::lib::RepoBounds(
+		repo::lib::RepoVector3D64(0, 0, 0),
+		repo::lib::RepoVector3D64(128, 128, 128));
+	std::vector<repo::core::model::PointData> points;
+	auto addPoint = [&points](const repo::lib::RepoVector3D64& position)
+	{
+		const auto n = points.size();
+		points.emplace_back(position, repo::lib::repo_color4d_t(
+			static_cast<float>(n % 8) / 8.0f,
+			static_cast<float>((n / 8) % 8) / 8.0f,
+			static_cast<float>((n / 64) % 8) / 8.0f, 1.0f));
+	};
 
-	// Create test data in mock importer
-	mockImporter->createTestData(numPoints, bounds);
+	// Anchor the cubic bounds and populate one octant densely enough to split
+	// at several levels, while keeping each deepest cell below the limit.
+	addPoint(bounds.min());
+	addPoint(bounds.max());
+	for (int i = 0; i < 1797; ++i)
+	{
+		addPoint(repo::lib::RepoVector3D64(
+			4 + 8 * (i % 8),
+			4 + 8 * ((i / 8) % 8),
+			4 + 8 * ((i / 64) % 8)));
+	}
+	// A separate octant holds exactly the limit; another holds one more,
+	// distributed across two children so it must split.
+	for (int i = 0; i < 100; ++i)
+		addPoint(repo::lib::RepoVector3D64(96, 16, 16));
+	for (int i = 0; i < 101; ++i)
+		addPoint(repo::lib::RepoVector3D64(i < 50 ? 16 : 48, 80, 16));
+	ASSERT_THAT(points.size(), Eq(numPoints));
+	ASSERT_THAT(AbstractPointCloudImport::calculateChunkLimit(numPoints), Eq(100));
+	mockImporter->createTestData(std::move(points), bounds.min());
 
 	// "Import" the model
 	uint8_t errMsg;
 	auto handler = getHandler();
-	auto scene = mockImporter->importModel("", "", handler, errMsg);
+	auto scene = std::unique_ptr<repo::core::model::RepoScene>(
+		mockImporter->importModel("", "", handler, errMsg));
 
 	// Check scene
-	EXPECT_THAT(scene, Ne(nullptr));
+	ASSERT_THAT(scene, Ne(nullptr));
 	EXPECT_THAT(errMsg, Eq(0));
 	EXPECT_THAT(scene->getSceneGeometryType(), Eq(repo::core::model::RepoScene::SceneGeometryType::POINTCLOUD));
 
@@ -96,6 +126,25 @@ TEST(PointCloudImportAbstract, MainTest)
 		revId,
 		expectedBounds,
 		AbstractPointCloudImport::calculateChunkLimit(numPoints));
+
+  // Verify the expected octree layout and point counts at and above the chunk limit.
+	repo::core::handler::database::query::RepoQueryBuilder filter;
+	filter.append(repo::core::handler::database::query::Eq(REPO_NODE_REVISION_ID, revId));
+	filter.append(repo::core::handler::database::query::Eq(REPO_NODE_LABEL_TYPE, std::string(REPO_NODE_TYPE_POINT)));
+	auto cursor = handler->findCursorByCriteria(TESTDB, project + "." + REPO_COLLECTION_SCENE, filter);
+	std::map<std::vector<uint8_t>, int> chunkCounts;
+	for (auto bson : *cursor)
+	{
+		auto treePosition = bson.getByteArray(REPO_NODE_POINT_LABEL_TREE_POSITION);
+		EXPECT_TRUE(chunkCounts.emplace(treePosition, bson.getIntField(REPO_NODE_POINT_LABEL_POINTS_COUNT)).second);
+	}
+	EXPECT_THAT(chunkCounts, Contains(Pair(std::vector<uint8_t>({ 5 }), 100)));
+	EXPECT_THAT(chunkCounts, Contains(Pair(std::vector<uint8_t>({ 7, 4 }), 50)));
+	EXPECT_THAT(chunkCounts, Contains(Pair(std::vector<uint8_t>({ 7, 5 }), 51)));
+	EXPECT_THAT(chunkCounts, Not(Contains(Key(std::vector<uint8_t>({ 7 })))));
+	EXPECT_THAT(chunkCounts, Not(Contains(Key(std::vector<uint8_t>({ 4 })))));
+	EXPECT_TRUE(std::any_of(chunkCounts.begin(), chunkCounts.end(), [](const auto& chunk)
+		{ return chunk.first.size() >= 3; }));
 }
 
 TEST(PointCloudImportAbstract, ChunkLimitBoundaries)

@@ -588,6 +588,15 @@ void repo::test::utils::point::TestPCImport::createTestData(
 	offset = bounds.min();
 }
 
+void repo::test::utils::point::TestPCImport::createTestData(
+	std::vector<repo::core::model::PointData> testPoints,
+	repo::lib::RepoVector3D64 worldOffset)
+{
+	points = std::move(testPoints);
+	offset = worldOffset;
+	readPos = 0;
+}
+
 repo::core::model::RepoScene* repo::test::utils::point::TestPCImport::importModel(
 	std::string filePath,
 	std::string fileName,
