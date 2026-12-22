@@ -21,6 +21,9 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest-matchers.h>
+#include <algorithm>
+#include <map>
+#include <set>
 #include <unordered_set>
 #include "../test/src/unit/repo_test_matchers.h"
 #include "../test/src/unit/repo_test_utils.h"
@@ -492,21 +495,122 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingSingleCell)
 	EXPECT_THAT(pointSet.size(), Eq(0));
 }
 
+namespace
+{
+using PointSet = std::unordered_set<repo::core::model::PointData, repo::core::model::PointDataHasher>;
+
+constexpr int collisionPointsPerCell = 7;
+constexpr int collisionCellsPerNode = 16;
+constexpr int collisionPointsPerNode = collisionPointsPerCell * collisionCellsPerNode;
+
+std::vector<repo::core::model::PointData> makeCollisionPoints(const repo::lib::RepoBounds& bounds)
+{
+	std::vector<repo::core::model::PointData> points;
+	const double cellLength = (bounds.max().x - bounds.min().x) / 64.0;
+
+	// Four groups of four adjacent cells collapse in pairs at each of the next
+	// two levels. Seven distinct points per cell give a child 112 points, above
+	// the 100-point threshold below which subsampling drains the entire child.
+	// Positions stay inside their cells so random selection cannot change counts.
+	for (int group = 0; group < 4; group++)
+	{
+		for (int cell = 0; cell < 4; cell++)
+		{
+			for (int point = 0; point < collisionPointsPerCell; point++)
+			{
+				auto position = bounds.min() + repo::lib::RepoVector3D64(
+					(16 + group * 8 + cell + 0.35 + point * 0.05) * cellLength,
+					20.5 * cellLength,
+					20.5 * cellLength);
+				points.emplace_back(position, repo::lib::repo_color4d_t());
+			}
+		}
+	}
+	return points;
+}
+
+void checkCollisionExports(OctreeNode* root, TestPCExport* exporter, PointSet& expectedPoints, bool merged)
+{
+	std::set<std::vector<uint8_t>> expectedPositions;
+	std::map<std::vector<uint8_t>, std::set<int>> sampledCells;
+	for (int i0 = 0; i0 < 8; i0++)
+	{
+		expectedPositions.insert({123, static_cast<uint8_t>(i0)});
+		if (merged && i0 == 7)
+			continue;
+		for (int i1 = 0; i1 < 8; i1++)
+		{
+			expectedPositions.insert({123, static_cast<uint8_t>(i0), static_cast<uint8_t>(i1)});
+			for (int i2 = 0; i2 < 8; i2++)
+				expectedPositions.insert({123, static_cast<uint8_t>(i0), static_cast<uint8_t>(i1), static_cast<uint8_t>(i2)});
+		}
+	}
+
+	EXPECT_THAT(exporter->getExportedNodeCount(), Eq(expectedPositions.size()));
+	EXPECT_THAT(exporter->getEmptyExportedNodesCount(), Eq(0));
+	for (int i = 0; i < 8; i++)
+		EXPECT_THAT(root->children[i], Eq(nullptr));
+
+	// An output point was promoted from each child between its original leaf
+	// and the node where it was retained. Check that no two such points came
+	// from the same sampling cell of any child, regardless of random selection.
+	auto checkPoint = [&](const repo::core::model::PointData& point, const std::vector<uint8_t>& outputPosition)
+	{
+		EXPECT_THAT(expectedPoints.erase(point), Eq(1));
+		auto leafPosition = PointCloudUtils::project3DPositionToTreePosition(point.position, root->nodeBounds, 3);
+		EXPECT_TRUE(std::equal(outputPosition.begin() + 1, outputPosition.end(), leafPosition.begin()));
+		const size_t maxDepth = merged && leafPosition[0] == 7 ? 1 : 3;
+		for (size_t depth = outputPosition.size(); depth <= maxDepth; depth++)
+		{
+			std::vector<uint8_t> childPosition(leafPosition.begin(), leafPosition.begin() + depth);
+			auto childBounds = PointCloudUtils::getBoundsFromTreePosition(childPosition, root->nodeBounds);
+			int cell = PointCloudUtils::project3DPositionToCellIndex(point.position, childBounds, 6);
+			EXPECT_TRUE(sampledCells[childPosition].insert(cell).second);
+		}
+	};
+
+	// Each full leaf retains 96 points and promotes 16. The eight samples in a
+	// level-2 node contain 128 points, with pairs colliding in its parent grid;
+	// 64 remain and 64 are promoted. The resulting 512 points in a level-1 node
+	// again collide in pairs, retaining 256 and promoting 256 to the root.
+	for (const auto& exportedNode : exporter->getExportedNodes())
+	{
+		const auto& position = exportedNode.treePosition;
+		EXPECT_THAT(expectedPositions.erase(position), Eq(1));
+		ASSERT_THAT(position.size(), AllOf(Ge(2), Le(4)));
+		const bool mergedNode = merged && position.size() == 2 && position[1] == 7;
+		const size_t expectedCount = mergedNode || position.size() == 4 ? 96 :
+			(position.size() == 3 ? 64 : 256);
+		EXPECT_THAT(exportedNode.pointData.size(), Eq(expectedCount));
+		for (const auto& point : exportedNode.pointData)
+			checkPoint(point, position);
+	}
+	EXPECT_THAT(expectedPositions.size(), Eq(0));
+
+	// The merged branch is already a level-1 node: its 16 occupied cells
+	// contribute 16 points directly to the root instead of 256.
+	EXPECT_THAT(root->points->size(), Eq(merged ? 7 * 256 + 16 : 8 * 256));
+	for (const auto& point : *root->points)
+		checkPoint(point, {123});
+	EXPECT_THAT(expectedPoints.size(), Eq(0));
+
+	EXPECT_THAT(sampledCells.size(), Eq(merged ? 512 : 584));
+	for (const auto& [position, cells] : sampledCells)
+	{
+		const bool mergedNode = merged && position.size() == 1 && position[0] == 7;
+		const size_t expectedCount = mergedNode || position.size() == 3 ? 16 :
+			(position.size() == 2 ? 64 : 256);
+		EXPECT_THAT(cells.size(), Eq(expectedCount));
+	}
+}
+}
+
 TEST(PointCloudOptimizerTest, OctreeSubsamplingMultiLevel)
 {
-	// This test is testing the overall subsampling behaviour for a multiple level.
-	// Each leaf will be equipped with enough points to (if evenly spread) fill all
-	// its cells and then subsampled three times.
-	// The test checks for missing points, failures in exporting the point data, and
-	// that the memory is freed correctly of the children before freeing their memory.
+	// Exercise collisions and exports at all three levels without populating
+	// every one of the 64^3 cells in each of the 512 leaves.
 
 	int splits = 3;
-
-	// The points of each child are projected into a cube of 64x64x64 cells
-	// during subsampling and one is picked from each cell randomly. To ensure
-	// that this test does not simply drain each child, we need to have at least
-	// as many points.
-	int noPointsPerChild = 64 * 64 * 64 + 1;
 
 	// Generate (cubic) bounding box
 	double boundsLength = 10;
@@ -527,7 +631,8 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingMultiLevel)
 		std::vector<double>(3, 0),
 		cloudBounds);
 
-	// For each of the leafs, create points
+	PointSet expectedPoints;
+	// For each of the leaves, create points
 	for (int i0 = 0; i0 < 8; i0++)
 	{
 		for (int i1 = 0; i1 < 8; i1++)
@@ -540,19 +645,10 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingMultiLevel)
 				leafPos.push_back(i2);
 
 				auto leafBounds = PointCloudUtils::getBoundsFromTreePosition(leafPos, cloudBounds);
-				// We are actually shrinking the bounds for the generation a little bit (1%).
-				// The projection is actually not always inclusive of the lower bound
-				// (for more detail see description in repo_point_cloud_utils.h), which in
-				// production is not an issue, but gets in the way of testing.
-				auto shrink = (leafBounds.max() - leafBounds.min()) * 0.01;
-				auto leafMin = leafBounds.min() + shrink;
-				auto leafMax = leafBounds.max() - shrink;
-				leafBounds = repo::lib::RepoBounds(leafMin, leafMax);
-
-				auto childPoints = makePoints(noPointsPerChild, leafBounds);
-				for (auto& point : childPoints)
+				auto childPoints = makeCollisionPoints(leafBounds);
+				for (const auto& point : childPoints)
 				{
-					// Project into the tree
+					ASSERT_TRUE(expectedPoints.insert(point).second);
 					tree.project(point);
 				}
 			}
@@ -563,7 +659,7 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingMultiLevel)
 
 	// Traverse tree before the supersampling to check the
 	// number of points in the nodes.
-	// Each of the children should have noPointsPerChild.
+	// Each leaf should have collisionPointsPerNode points.
 	// All nodes above should have zero.
 	std::stack<OctreeNode*> stack;
 	stack.push(root);
@@ -581,7 +677,7 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingMultiLevel)
 
 		if (isLeaf)
 		{
-			EXPECT_THAT(node->points->size(), Eq(noPointsPerChild));
+			EXPECT_THAT(node->points->size(), Eq(collisionPointsPerNode));
 		}
 		else
 		{
@@ -597,38 +693,8 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingMultiLevel)
 	// Ask the tree to subsample
 	tree.subsampleTree(mockExporter.get());
 
-	// All nodes except root should be exported at this time.
-	// (N^L -1) / (N - 1) with N being the number of children and L the number of levels (split + 1)
-	int noNodesExpected = (std::pow(8, splits + 1) - 1) / 7;
-	noNodesExpected -= 1;
-	EXPECT_THAT(mockExporter->getExportedNodeCount(), Eq(noNodesExpected));
-
-	// Pointers to the children should also have been reset
-	for (int i = 0; i < 8; i++)
-	{
-		EXPECT_THAT(root->children[i], Eq(nullptr));
-	}
-
-	// Get exported data from the mock exporter
-	auto exportedNodes = mockExporter->getExportedNodes();
-
-	// Check that the root position was always appended to the position of the exported node
-	for (auto& exportedNode : exportedNodes)
-	{
-		EXPECT_THAT(exportedNode.treePosition.size(), Gt(1));
-		EXPECT_THAT(exportedNode.treePosition[0], Eq(123));
-	}
-
-	// Check that there are no empty nodes exported
-	EXPECT_THAT(mockExporter->getEmptyExportedNodesCount(), Eq(0));
-
-	// Check number of points
-	// Sum needs to be equivalent to the original number of points
-	auto sum = mockExporter->getExportedPointCount();
-	sum += root->points->size();
-
-	int expectedPointNo = noPointsPerChild * (std::pow(8, splits));
-	EXPECT_THAT(sum, Eq(expectedPointNo));
+	EXPECT_THAT(mockExporter->getExportedPointCount() + root->points->size(), Eq(expectedPoints.size()));
+	checkCollisionExports(root, mockExporter.get(), expectedPoints, false);
 }
 
 TEST(PointCloudOptimizerTest, OctreeSubsamplingPostTreeMerge)
@@ -641,12 +707,6 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingPostTreeMerge)
 	// is encountered
 
 	int splits = 3;
-
-	// The points of each child are projected into a cube of 64x64x64 cells
-	// during subsampling and one is picked from each cell randomly. To ensure
-	// that this test does not simply drain each child, we need to have at least
-	// as many points.
-	int noPointsPerChild = 64 * 64 * 64 + 1;
 
 	// Generate (cubic) bounding box
 	double boundsLength = 10;
@@ -667,7 +727,8 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingPostTreeMerge)
 		std::vector<double>(3, 0),
 		cloudBounds);
 
-	// For each of the leafs, create points
+	PointSet expectedPoints;
+	// For each of the leaves, create points
 	// but we are skipping the path that starts with
 	// the child with the index 7
 	for (int i0 = 0; i0 < 7; i0++)
@@ -682,19 +743,10 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingPostTreeMerge)
 				leafPos.push_back(i2);
 
 				auto leafBounds = PointCloudUtils::getBoundsFromTreePosition(leafPos, cloudBounds);
-				// We are actually shrinking the bounds for the generation a little bit (1%).
-				// The projection is actually not always inclusive of the lower bound
-				// (for more detail see description in repo_point_cloud_utils.h), which in
-				// production is not an issue, but gets in the way of testing.
-				auto shrink = (leafBounds.max() - leafBounds.min()) * 0.01;
-				auto leafMin = leafBounds.min() + shrink;
-				auto leafMax = leafBounds.max() - shrink;
-				leafBounds = repo::lib::RepoBounds(leafMin, leafMax);
-
-				auto childPoints = makePoints(noPointsPerChild, leafBounds);
-				for (auto& point : childPoints)
+				auto childPoints = makeCollisionPoints(leafBounds);
+				for (const auto& point : childPoints)
 				{
-					// Project into the tree
+					ASSERT_TRUE(expectedPoints.insert(point).second);
 					tree.project(point);
 				}
 			}
@@ -711,17 +763,11 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingPostTreeMerge)
 	node->nodeBounds = PointCloudUtils::getBoundsFromTreePosition(targetPos, cloudBounds);
 	node->points = std::make_unique < std::vector<repo::core::model::PointData>>();
 	
-	// Populate that node with points too
-	auto nodeBounds = PointCloudUtils::getBoundsFromTreePosition(targetPos, cloudBounds);
-	auto shrink = (nodeBounds.max() - nodeBounds.min()) * 0.01;
-	auto leafMin = nodeBounds.min() + shrink;
-	auto leafMax = nodeBounds.max() - shrink;
-	nodeBounds = repo::lib::RepoBounds(leafMin, leafMax);
-
-	auto childPoints = makePoints(noPointsPerChild, nodeBounds);
-	for (auto& point : childPoints)
+	// Populate the already-subsampled node with the same controlled collisions.
+	auto childPoints = makeCollisionPoints(node->nodeBounds);
+	for (const auto& point : childPoints)
 	{
-		// Add to node
+		ASSERT_TRUE(expectedPoints.insert(point).second);
 		node->points->push_back(point);
 	}
 
@@ -731,39 +777,8 @@ TEST(PointCloudOptimizerTest, OctreeSubsamplingPostTreeMerge)
 	// Ask the tree to subsample
 	tree.subsampleTree(mockExporter.get());
 
-
-	// All nodes except root should be exported at this time.
-	// (N^L -1) / (N - 1) with N being the number of children and L the number of levels (split + 1)
-	int noNodesExpected = (std::pow(8, splits + 1) - 1) / 7;
-	noNodesExpected -= (std::pow(8, splits) - 1) / 7; // substract the one branch that is already subsampled
-	EXPECT_THAT(mockExporter->getExportedNodeCount(), Eq(noNodesExpected));
-
-	// Pointers to the children should also have been reset
-	for (int i = 0; i < 8; i++)
-	{
-		EXPECT_THAT(root->children[i], Eq(nullptr));
-	}
-
-	// Get exported data from the mock exporter
-	auto exportedNodes = mockExporter->getExportedNodes();
-
-	// Check that the root position was always appended to the position of the exported node
-	for (auto& exportedNode : exportedNodes)
-	{
-		EXPECT_THAT(exportedNode.treePosition.size(), Gt(1));
-		EXPECT_THAT(exportedNode.treePosition[0], Eq(123));
-	}
-
-	// Check that there are no empty nodes exported
-	EXPECT_THAT(mockExporter->getEmptyExportedNodesCount(), Eq(0));
-
-	// Check number of points
-	// Sum needs to be equivalent to the original number of points
-	auto sum = mockExporter->getExportedPointCount();
-	sum += root->points->size();
-
-	int expectedPointNo = noPointsPerChild * ((std::pow(8, splits)) - (std::pow(8, splits - 1))) + noPointsPerChild;
-	EXPECT_THAT(sum, Eq(expectedPointNo));
+	EXPECT_THAT(mockExporter->getExportedPointCount() + root->points->size(), Eq(expectedPoints.size()));
+	checkCollisionExports(root, mockExporter.get(), expectedPoints, true);
 }
 
 
