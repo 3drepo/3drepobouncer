@@ -63,6 +63,12 @@ void AbstractPointCloudImport::mergeCells(
 		// If we are at the bottom, we just get the count and return that
 		int cellIndex = repo::lib::pointcloud::PointCloudUtils::getIndexFromTreePosition(treePosition, REPO_PC_CHUNKING_DEPTH);
 		numPoints = counters[cellIndex];
+
+		// Dense or colocated points can exceed the limit even at the maximum depth.
+		// The resulting oversized chunk is loaded in full during serialisation and
+		// optimisation; revisit this if it proves critical with real-world data.
+		if (numPoints > chunkLimit)
+			repoWarning << "Point cloud leaf exceeds the chunk limit: " << numPoints << " points (limit: " << chunkLimit << ")";
 		cellsMergedBelow = false;
 		return;
 	}
