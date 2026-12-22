@@ -16,6 +16,7 @@
 */
 
 #include <gtest/gtest.h>
+#include <repo/lib/datastructure/repo_matrix.h>
 #include <repo/lib/repo_exception.h>
 #include <repo/manipulator/modelconvertor/import/repo_model_import_point_cloud_abstract.h>
 #include <repo/manipulator/modelutility/repo_scene_manager.h>
@@ -296,6 +297,62 @@ TEST(PointCloudImportAbstract, ImportsWithAndWithoutReorientation)
 			actualPoints.push_back(point.data);
 		}
 
+		EXPECT_THAT(actualPoints, UnorderedElementsAreArray(expectedPoints));
+	}
+}
+
+TEST(PointCloudImportAbstract, ReorientationMatchesMatrixWithUnitScaling)
+{
+	const repo::lib::RepoMatrix rotation(std::vector<double>{
+		1, 0, 0, 0,
+		0, 0, 1, 0,
+		0, -1, 0, 0,
+		0, 0, 0, 1 });
+	const std::vector<repo::core::model::PointData> input{
+		{ repo::lib::RepoVector3D64(-3, 5, -8), repo::lib::repo_color4d_t(1, 0, 0, 1) },
+		{ repo::lib::RepoVector3D64(2, -4, 7), repo::lib::repo_color4d_t(0, 1, 0, 1) },
+		{ repo::lib::RepoVector3D64(0, 1.5, -2.5), repo::lib::repo_color4d_t(0, 0, 1, 1) },
+		{ repo::lib::RepoVector3D64(1, -2, 3), repo::lib::repo_color4d_t(1, 1, 0, 1) }
+	};
+
+	for (bool reorient : { false, true })
+	{
+		SCOPED_TRACE(reorient ? "reoriented" : "raw");
+		auto revId = repo::lib::RepoUUID::createUUID();
+		std::string project = reorient ? "ScaledReorientedPoints" : "ScaledRawPoints";
+		ModelImportConfig config(revId, TESTDB, project);
+		config.targetUnits = repo::lib::ModelUnits::MILLIMETRES;
+	   TestPCImport importer(config, reorient, repo::lib::ModelUnits::METRES);
+		importer.createTestData(input, repo::lib::RepoVector3D64());
+
+		uint8_t errMsg = 255;
+		auto scene = std::unique_ptr<repo::core::model::RepoScene>(
+			importer.importModel("", "", getHandler(), errMsg));
+		ASSERT_THAT(scene, Ne(nullptr));
+		ASSERT_THAT(errMsg, Eq(0));
+
+		const auto expectedOffset = reorient
+			? repo::lib::RepoVector3D64(-3000, -8000, -5000)
+			: repo::lib::RepoVector3D64(-3000, -4000, -8000);
+		EXPECT_THAT(scene->getWorldOffset(), ElementsAre(expectedOffset.x, expectedOffset.y, expectedOffset.z));
+		EXPECT_THAT(scene->getSceneBoundingBox().min(), Eq(repo::lib::RepoVector3D64(0, 0, 0)));
+		EXPECT_THAT(scene->getSceneBoundingBox().max(), Eq(repo::lib::RepoVector3D64(15000, 15000, 15000)));
+
+		// Compare stored positions against the original matrix operation after scaling and shifting.
+		std::vector<std::vector<float>> expectedPoints;
+		for (auto point : input)
+		{
+			if (reorient)
+				point.position = rotation * point.position;
+			point.position = point.position * 1000.0 - expectedOffset;
+			GenericPoint generic{};
+			generic.push(point);
+			expectedPoints.push_back(generic.data);
+		}
+
+		std::vector<std::vector<float>> actualPoints;
+		for (const auto& point : getPointsFromDatabase(TESTDB, project, revId))
+			actualPoints.push_back(point.data);
 		EXPECT_THAT(actualPoints, UnorderedElementsAreArray(expectedPoints));
 	}
 }

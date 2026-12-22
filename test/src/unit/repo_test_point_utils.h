@@ -111,7 +111,10 @@ namespace repo {
 				class TestPCImport : public repo::manipulator::modelconvertor::AbstractPointCloudImport
 				{
 					public:
-						TestPCImport(const repo::manipulator::modelconvertor::ModelImportConfig& settings, bool reorient = false);
+						TestPCImport(
+							const repo::manipulator::modelconvertor::ModelImportConfig& settings,
+							bool reorient = false,
+							repo::lib::ModelUnits units = repo::lib::ModelUnits::UNKNOWN);
 
 						void createTestData(
 							int numPoints,

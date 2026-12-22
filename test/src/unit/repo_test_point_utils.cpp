@@ -549,10 +549,14 @@ RepoBSON repo::test::utils::point::pointNodeTestBSONFactory(point_data data)
 
 // Mock importer to test the functionality embedded in the abstract point cloud importer
 
-repo::test::utils::point::TestPCImport::TestPCImport(const repo::manipulator::modelconvertor::ModelImportConfig& settings, bool reorient) :
+repo::test::utils::point::TestPCImport::TestPCImport(
+	const repo::manipulator::modelconvertor::ModelImportConfig& settings,
+	bool reorient,
+	repo::lib::ModelUnits units) :
 	AbstractPointCloudImport(settings)
 {
-   reorientPoints = reorient;
+	reorientPoints = reorient;
+	modelUnits = units;
 }
 
 repo::test::utils::point::TestPCImport::~TestPCImport()

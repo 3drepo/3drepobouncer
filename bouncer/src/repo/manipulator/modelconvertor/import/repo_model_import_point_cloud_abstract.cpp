@@ -252,7 +252,7 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	{
 		repo::core::model::PointData pointData;
 
-        dataAvailable = getNextPoint(pointData, reorientPoints, unitsScale);
+		dataAvailable = getNextPoint(pointData, reorientPoints, unitsScale);
 
 		if (dataAvailable)
 		{
@@ -312,7 +312,7 @@ repo::core::model::RepoScene* AbstractPointCloudImport::importModel(
 	{
 		repo::core::model::PointData pointData;
 
-        dataAvailable = getNextPoint(pointData, reorientPoints, unitsScale);
+		dataAvailable = getNextPoint(pointData, reorientPoints, unitsScale);
 
 		if (dataAvailable)
 		{
@@ -391,16 +391,12 @@ bool repo::manipulator::modelconvertor::AbstractPointCloudImport::getNextPoint(r
 	if (!getNextPoint(point))
 		return false;
 
-	// Rotates the model by 270 degrees on the X axis
-	// This is essentially swapping the 2nd and 3rd column, negating the 2nd.
+	// Rotate 270 degrees around X: (x, y, z) becomes (x, z, -y).
 	if (reorient)
 	{
-        std::vector<double> rotationMatrixRaw = { 1, 0, 0, 0,
-			0, 0, 1, 0,
-			0, -1, 0, 0,
-			0, 0, 0, 1 };
-		auto rotationMatrix = repo::lib::RepoMatrix(rotationMatrixRaw);
-		point.position = rotationMatrix * point.position;
+		const auto y = point.position.y;
+		point.position.y = point.position.z;
+		point.position.z = -y;
 	}
    point.position = point.position * unitsScale;
 	return true;
